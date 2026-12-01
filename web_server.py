@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import socket
+import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -42,10 +43,16 @@ def detect_lan_ip() -> str:
 
 def ensure_self_signed_cert(cert_dir: str | Path, lan_ip: str) -> tuple[Path, Path]:
     """สร้างใบรับรอง SSL (Self-signed) สำหรับเปิด HTTPS ในวง LAN เพื่อให้กล้องมือถือทำงานได้"""
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    from cryptography.x509.oid import NameOID
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+    except ImportError as exc:
+        raise RuntimeError(
+            "ยังไม่ได้ติดตั้งแพ็กเกจ cryptography สำหรับโหมด --https\n"
+            "รัน: python -m pip install --user cryptography"
+        ) from exc
 
     out_dir = Path(cert_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -871,18 +878,25 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=f"{APP_NAME} — Mobile PWA & Factory Server")
-    parser.add_argument("--host", default="0.0.0.0", help="Host ที่เปิดรับการเชื่อมต่อ (ค่าเริ่มต้น 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=8000, help="พอร์ต (ค่าเริ่มต้น 8000)")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+    parser = argparse.ArgumentParser(description=f"{APP_NAME} - Mobile PWA & Factory Server")
+    parser.add_argument("--host", default="0.0.0.0", help="Host (default 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8000, help="Port (default 8000)")
     parser.add_argument(
         "--https",
         action="store_true",
-        help="เปิดโหมด HTTPS (สร้างใบรับรองอัตโนมัติ) เพื่อให้เปิดกล้องสแกนบนมือถือ Android/iPhone ได้",
+        help="Enable HTTPS with auto-generated self-signed SSL cert for mobile camera scanning",
     )
     parser.add_argument(
         "--data-dir",
         default=str(config.APP_DIR / "mobile_data"),
-        help="โฟลเดอร์เก็บ tracking.db, Excel, Scan และ site_config.json",
+        help="Data directory for tracking.db, Excel, Scan, and site_config.json",
     )
     args = parser.parse_args()
 
@@ -892,24 +906,27 @@ def main() -> None:
     scheme = "https" if args.https else "http"
     ssl_kwargs: dict[str, Any] = {}
     if args.https:
-        cert_path, key_path = ensure_self_signed_cert(Path(args.data_dir) / "ssl", lan_ip)
+        try:
+            cert_path, key_path = ensure_self_signed_cert(Path(args.data_dir) / "ssl", lan_ip)
+        except RuntimeError as exc:
+            print(f"[ERROR] {exc}")
+            sys.exit(1)
         ssl_kwargs["ssl_certfile"] = str(cert_path)
         ssl_kwargs["ssl_keyfile"] = str(key_path)
 
     print("=" * 64)
-    print(f"  {APP_NAME} v{APP_VERSION} — Mobile Server ({scheme.upper()})")
+    print(f"  {APP_NAME} v{APP_VERSION} - Mobile Server ({scheme.upper()})")
     print("=" * 64)
-    print(f"  เปิดบนเครื่องนี้               : {scheme}://127.0.0.1:{args.port}")
-    print(f"  เปิดบนมือถือ (Wi-Fi เดียวกัน) : {scheme}://{lan_ip}:{args.port}")
-    print(f"  โฟลเดอร์ข้อมูล                : {Path(args.data_dir).resolve()}")
+    print(f"  Local  : {scheme}://127.0.0.1:{args.port}")
+    print(f"  Mobile : {scheme}://{lan_ip}:{args.port}")
+    print(f"  Data   : {Path(args.data_dir).resolve()}")
     print("=" * 64)
     if args.https:
-        print("  โหมด HTTPS พร้อมเปิดกล้องมือถือแล้ว!")
-        print("  • ครั้งแรกบนมือถือจะขึ้นคำเตือนใบรับรอง (Self-signed):")
-        print("    Android (Chrome): กด 'ขั้นสูง (Advanced)' -> 'ดำเนินการต่อไปยัง...'")
-        print("    iPhone  (Safari): กด 'แสดงรายละเอียด' -> 'ไปที่เว็บไซต์นี้'")
+        print("  HTTPS ready for Android & iPhone live camera scanning!")
+        print("  First time on phone: tap Advanced -> Proceed (Chrome)")
+        print("  or Show Details -> Visit this website (Safari).")
     else:
-        print("  หมายเหตุ: หากต้องการใช้กล้องสแกนสดบนมือถือ ให้รันเพิ่ม --https:")
+        print("  Tip: for live camera scanning on phone, run with --https:")
         print(f"    python web_server.py --host 0.0.0.0 --port {args.port} --https")
     print("=" * 64)
 
