@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F294A" />
+  <meta name="description" content="TraceFlow Collector Mobile — สแกนบาร์โค้ด ค้นหา MES Traceability และดาวน์โหลดรายงาน Excel จากมือถือ" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>TraceFlow Collector — Mobile</title>
+  <link rel="manifest" href="/static/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600;700&family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-icon" src="/static/icon.svg" alt="TraceFlow Logo" />
+        <div>
+          <h1>TraceFlow Collector</h1>
+          <div id="topbarSub" class="brand-sub">กำลังเชื่อมต่อเซิร์ฟเวอร์...</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="modeChip" class="mode-chip">...</span>
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="สลับโหมดสี">🌙</button>
+      </div>
+    </header>
+
+    <!-- Main Tab Panels -->
+    <main class="content">
+      <!-- TAB 1: SCAN & INPUT -->
+      <section id="tab-scan" class="tab-panel active" aria-label="สแกนและนำเข้า Serial">
+        <div class="tray-banner">
+          <div>
+            <div class="tray-next-label">ตำแหน่งถัดไปในถาด</div>
+            <div id="trayNextText" class="tray-next-value">TRAY 1 · ตัวที่ 1</div>
+          </div>
+          <div class="tray-count">
+            <strong id="batchCountNum">0</strong>
+            <span>รายการในชุด</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">สแกนบาร์โค้ด / พิมพ์เลข</h2>
+            <span id="batchSourceTag" class="card-sub">ชุดใหม่</span>
+          </div>
+
+          <div class="field-group">
+            <div class="scan-row">
+              <input id="scanInput" class="input mono" type="text" inputmode="text" autocomplete="off"
+                placeholder="ยิงบาร์โค้ดหรือพิมพ์ Serial แล้วกด Enter" />
+              <button id="btnScanAdd" class="btn btn-primary" type="button">เพิ่ม</button>
+            </div>
+          </div>
+
+          <div class="btn-grid-2">
+            <button id="btnCamera" class="btn btn-outline" type="button">📷 สแกนด้วยกล้อง</button>
+            <button id="btnUndo" class="btn btn-outline" type="button">↩ Undo ล่าสุด</button>
+          </div>
+
+          <div id="cameraBox" class="camera-box">
+            <div class="camera-viewport">
+              <video id="cameraVideo" playsinline muted></video>
+              <div class="scan-reticle"></div>
+            </div>
+            <div id="cameraHint" class="camera-hint">เล็งบาร์โค้ดหรือ QR ให้อยู่ในกรอบ</div>
+            <button id="btnCameraClose" class="btn btn-outline btn-sm" type="button">ปิดกล้อง</button>
+          </div>
+
+          <div class="field-group" style="margin-top: 12px;">
+            <label class="field-label" for="traySegmented">เลือกชนิดถาด</label>
+            <div id="traySegmented" class="segmented"></div>
+          </div>
+
+          <div class="btn-grid-3" style="margin-top: 10px;">
+            <button id="btnOpenPaste" class="btn btn-outline btn-sm" type="button">วางเลข</button>
+            <label class="btn btn-outline btn-sm" for="fileUploadInput">อัปโหลด .txt</label>
+            <button id="btnBatchClear" class="btn btn-outline-danger btn-sm" type="button">ชุดใหม่</button>
+          </div>
+          <input id="fileUploadInput" type="file" accept=".txt,text/plain" class="hidden" />
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">รายการในชุดปัจจุบัน</h2>
+            <span id="batchListMeta" class="card-sub">0 ตัว</span>
+          </div>
+          <div id="batchList" class="list-wrap">
+            <div class="empty-state">ยังไม่มีรายการ — สแกนบาร์โค้ด วางเลข หรืออัปโหลดไฟล์ .txt เพื่อเริ่มต้น</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: RUN SEARCH -->
+      <section id="tab-run" class="tab-panel" aria-label="สั่งค้นหาข้อมูล MES">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">ตั้งค่ารอบการค้นหา</h2>
+            <span id="runBatchSummary" class="card-sub">0 ตัวในชุด</span>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label">ช่องที่ใส่เลขในระบบ MES</span>
+            <div id="fieldSegmented" class="segmented">
+              <button type="button" data-field="serial" class="active">Serial</button>
+              <button type="button" data-field="panelSerial">Panel Serial</button>
+              <button type="button" data-field="serialAssy">Serial Assy</button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="researchModeSelect">โหมดค้นซ้ำ</label>
+            <select id="researchModeSelect" class="select">
+              <option value="new">เฉพาะเลขใหม่ / ไม่พบ / ผิดพลาด</option>
+              <option value="fail">รวมตัวที่เคย Fail (เทสซ้ำแล้ว)</option>
+              <option value="all">ค้นซ้ำใหม่ทั้งหมด</option>
+            </select>
+          </div>
+
+          <label class="switch-row">
+            <span>ซ่อนหน้าต่าง Chrome บน PC (Headless)</span>
+            <input id="headlessToggle" type="checkbox" />
+          </label>
+
+          <div class="btn-grid-2" style="margin-top: 10px;">
+            <button id="btnStartSearch" class="btn btn-success" type="button">▶ เริ่มค้นหา</button>
+            <button id="btnStopSearch" class="btn btn-danger" type="button" disabled>⏹ หยุดค้นหา</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">สถานะการทำงานบน PC</h2>
+            <span id="jobPercent" class="card-sub">0%</span>
+          </div>
+          <div id="jobMessage" class="card-sub">พร้อมใช้งาน</div>
+          <div class="progress-track">
+            <div id="jobProgressFill" class="progress-fill"></div>
+          </div>
+          <div class="stat-strip">
+            <div class="mini-stat"><span>สำเร็จ</span><strong id="statOk">0</strong></div>
+            <div class="mini-stat"><span>ไม่พบ</span><strong id="statNotFound">0</strong></div>
+            <div class="mini-stat"><span>ผิดพลาด</span><strong id="statFailed">0</strong></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">บันทึกการทำงานสด</h2>
+            <span class="card-sub">อัปเดตอัตโนมัติ</span>
+          </div>
+          <div id="logFeed" class="log-feed">ยังไม่มีบันทึกการทำงาน</div>
+        </div>
+      </section>
+
+      <!-- TAB 3: RESULTS & EXPORT -->
+      <section id="tab-report" class="tab-panel" aria-label="ผลลัพธ์และส่งออกรายงาน">
+        <div class="kpi-grid">
+          <div class="kpi-tile">
+            <div class="kpi-label">Serial ที่พบ</div>
+            <div id="kpiSerials" class="kpi-val">0</div>
+            <div id="kpiModels" class="kpi-sub">0 Model</div>
+          </div>
+          <div class="kpi-tile">
+            <div class="kpi-label">First Pass Yield</div>
+            <div id="kpiFpy" class="kpi-val pass">-</div>
+            <div id="kpiPassCount" class="kpi-sub">ผ่านรอบแรก 0 ตัว</div>
+          </div>
+          <div class="kpi-tile">
+            <div class="kpi-label">เคย Fail</div>
+            <div id="kpiFail" class="kpi-val fail">0</div>
+            <div id="kpiFailEvents" class="kpi-sub">Fail สะสม 0 ครั้ง</div>
+          </div>
+          <div class="kpi-tile">
+            <div class="kpi-label">หลุดชุด / ไม่พบ</div>
+            <div id="kpiAlerts" class="kpi-val warn">0</div>
+            <div id="kpiAlertDetail" class="kpi-sub">หลุด 0 · ไม่พบ 0</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">ส่งออกรายงานลงมือถือ</h2>
+            <button id="btnRefreshResults" class="btn btn-outline btn-sm" type="button">รีเฟรช</button>
+          </div>
+          <div class="btn-grid-2" style="margin-bottom: 10px;">
+            <select id="exportScopeSelect" class="select">
+              <option value="batch">ชุดปัจจุบัน</option>
+              <option value="all">ทั้งหมดใน DB</option>
+              <option value="7d">ย้อนหลัง 7 วัน</option>
+              <option value="30d">ย้อนหลัง 30 วัน</option>
+            </select>
+            <select id="exportProcessSelect" class="select">
+              <option value="">ทุก PROCESS (เต็ม)</option>
+            </select>
+          </div>
+          <div class="btn-grid-3">
+            <button id="btnDownloadExcel" class="btn btn-primary btn-sm" type="button">Excel (.xlsx)</button>
+            <button id="btnDownloadCsv" class="btn btn-outline btn-sm" type="button">CSV</button>
+            <button id="btnDownloadSerials" class="btn btn-outline btn-sm" type="button">_Serial.txt</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">ตรวจสอบราย Serial</h2>
+            <span id="resultsCountTag" class="card-sub">แตะเพื่อดู History</span>
+          </div>
+          <div id="resultFilterSeg" class="segmented" style="margin-bottom: 10px;">
+            <button type="button" data-filter="all" class="active">ทั้งหมด</button>
+            <button type="button" data-filter="fail">Fail</button>
+            <button type="button" data-filter="odd">หลุดชุด</button>
+            <button type="button" data-filter="missing">ไม่พบ</button>
+          </div>
+          <div id="resultsList" class="list-wrap">
+            <div class="empty-state">ยังไม่มีข้อมูลผลลัพธ์</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS & LOGIN -->
+      <section id="tab-settings" class="tab-panel" aria-label="ตั้งค่าและเข้าสู่ระบบ">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">บัญชี MES Traceability</h2>
+            <span id="authStatusTag" class="badge warn">ยังไม่ล็อกอิน</span>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="loginUser">User ID หรือ Email</label>
+            <input id="loginUser" class="input" type="text" placeholder="username" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="loginPass">รหัสผ่าน (เก็บใน RAM ชั่วคราว ไม่บันทึกไฟล์)</label>
+            <input id="loginPass" class="input" type="password" placeholder="••••••••" />
+          </div>
+          <div class="btn-grid-2">
+            <button id="btnLoginMes" class="btn btn-primary" type="button">เข้าสู่ระบบจริง</button>
+            <button id="btnUseMock" class="btn btn-outline" type="button">ใช้โหมดทดสอบ (Mock)</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">ตั้งค่าการเชื่อมต่อและถาด</h2>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="cfgUrl">URL หน้า Traceability</label>
+            <input id="cfgUrl" class="input mono" type="url" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="cfgWbs">กรอง WBS (คั่นด้วย , ว่าง=เอาทั้งหมด)</label>
+            <input id="cfgWbs" class="input mono" type="text" />
+          </div>
+          <div class="btn-grid-2">
+            <div class="field-group">
+              <label class="field-label" for="cfgDays">ค้นย้อนหลัง (วัน)</label>
+              <input id="cfgDays" class="input mono" type="number" min="1" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="cfgDelay">หน่วงเวลา (วิ)</label>
+              <input id="cfgDelay" class="input mono" type="number" min="0" step="0.1" />
+            </div>
+          </div>
+          <div class="btn-grid-2">
+            <div class="field-group">
+              <label class="field-label" for="cfgRetries">Retry สูงสุด</label>
+              <input id="cfgRetries" class="input mono" type="number" min="0" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="cfgTimeout">Timeout (วิ)</label>
+              <input id="cfgTimeout" class="input mono" type="number" min="5" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="cfgTrays">ขนาดถาด (เช่น PCB=24, Radome=18)</label>
+            <input id="cfgTrays" class="input mono" type="text" />
+          </div>
+          <button id="btnSaveSettings" class="btn btn-success btn-block" type="button">บันทึกการตั้งค่า</button>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">ฐานข้อมูล (SQLite)</h2>
+            <span id="dbStatsTag" class="card-sub">-</span>
+          </div>
+          <button id="btnClearDb" class="btn btn-outline-danger btn-block" type="button">
+            สำรองข้อมูล (Backup) แล้วล้างฐานข้อมูล
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Navigation -->
+    <nav class="bottom-nav" aria-label="เมนูหลัก">
+      <div class="bottom-nav-inner">
+        <button class="nav-btn active" type="button" data-tab="scan">
+          <span class="nav-ico">▦</span><span>สแกน</span>
+        </button>
+        <button class="nav-btn" type="button" data-tab="run">
+          <span class="nav-ico">▶</span><span>ค้นหา</span>
+          <span id="runningDot" class="nav-dot"></span>
+        </button>
+        <button class="nav-btn" type="button" data-tab="report">
+          <span class="nav-ico">▤</span><span>ผลลัพธ์</span>
+        </button>
+        <button class="nav-btn" type="button" data-tab="settings">
+          <span class="nav-ico">⚙</span><span>ตั้งค่า</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- Paste Bottom Sheet -->
+  <div id="pasteSheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="pasteTitle">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="card-head" style="margin-bottom: 0;">
+        <h2 id="pasteTitle" class="card-title">วางรายการ Serial (บรรทัดละ 1 ตัว)</h2>
+        <button id="btnClosePaste" class="btn btn-outline btn-sm" type="button">ปิด</button>
+      </div>
+      <textarea id="pasteTextarea" class="textarea mono" placeholder="วางรายการ Serial จาก LINE / Excel / Notes ที่นี่..."></textarea>
+      <button id="btnApplyPaste" class="btn btn-primary btn-block" type="button">นำเข้ารายการนี้</button>
+    </div>
+  </div>
+
+  <!-- History Detail Bottom Sheet -->
+  <div id="historySheet" class="sheet-backdrop" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="card-head" style="margin-bottom: 0;">
+        <div>
+          <h2 id="historyTitle" class="card-title mono">SERIAL</h2>
+          <div id="historySub" class="card-sub"></div>
+        </div>
+        <button id="btnCloseHistory" class="btn btn-outline btn-sm" type="button">ปิด</button>
+      </div>
+      <div id="historyList" class="list-wrap"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

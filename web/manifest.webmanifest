@@ -1,0 +1,18 @@
+{
+  "name": "TraceFlow Collector",
+  "short_name": "TraceFlow",
+  "description": "ระบบสแกน ค้นหา และวิเคราะห์ MES Traceability สำหรับหน้างานโรงงาน",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F4F6F9",
+  "theme_color": "#0F294A",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

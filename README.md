@@ -32,6 +32,27 @@ python app.py
 
 ---
 
+## โหมดมือถือ (Mobile Web App / PWA + Factory PC Server)
+
+ใช้งานผ่านมือถือทั้ง **Android และ iPhone** โดยเปิด Server ไว้บนเครื่อง PC ในวง LAN โรงงาน 1 เครื่อง (เครื่องที่เข้าเว็บ MES ได้):
+
+```powershell
+python web_server.py --host 0.0.0.0 --port 8000
+```
+
+- Terminal จะแสดงลิงก์ LAN ของเครื่อง PC เช่น `http://192.168.1.25:8000`
+- เปิดลิงก์บนมือถือที่ต่อ Wi-Fi วงเดียวกัน แล้วติดตั้งเป็นแอปบนหน้าจอหลัก:
+  - **Android (Chrome):** กดเมนู `⋮` → **เพิ่มลงหน้าจอหลัก / Install App**
+  - **iPhone (Safari):** กดปุ่มแชร์ → **เพิ่มไปยังหน้าจอโฮม (Add to Home Screen)**
+- **ฟีเจอร์บนมือถือ:**
+  - สแกนบาร์โค้ด/QR ด้วย **กล้องมือถือ** (หรือเครื่องยิงบาร์โค้ด Bluetooth / พิมพ์ / วางเลข / อัปโหลด `.txt`) พร้อมเสียงและสั่นเตือนเมื่อยิงซ้ำ + ปุ่ม **Undo ล่าสุด**
+  - สั่ง **ค้นหา / หยุด / ค้นซ้ำตัว Fail** จากมือถือพร้อมแถบความคืบหน้าและ Log สด
+  - ดู **KPI สด**, แตะ Serial เพื่อดู **History S/N** และดาวน์โหลด **Excel (.xlsx) / CSV / `_Serial.txt`** ลงมือถือทันที
+
+> **หมายเหตุเรื่องกล้องบน LAN (HTTP):** เบราว์เซอร์มือถือจำกัดสิทธิ์กล้องเฉพาะ `HTTPS` หรือ `localhost` — หากเปิดผ่าน `http://<IP>` บน Android Chrome สามารถอนุญาต IP เครื่อง PC ได้ที่ `chrome://flags/#unsafely-treat-insecure-origin-as-secure` (หรือใช้เครื่องยิงบาร์โค้ด Bluetooth / อัปโหลด `.txt` / วางเลข ได้ทันทีโดยไม่ต้องเปิดกล้อง)
+
+---
+
 ## การสร้างไฟล์ `.exe` สำหรับเครื่องหน้างาน (Windows)
 
 ```powershell
@@ -85,7 +106,9 @@ python smoke_test.py
 
 ```text
 traceflow-collector/
-├── app.py                      # หน้าตาโปรแกรมหลัก (CustomTkinter)
+├── app.py                      # หน้าตาโปรแกรม Desktop (CustomTkinter)
+├── web_server.py               # เซิร์ฟเวอร์ FastAPI สำหรับโหมดมือถือ (LAN / PWA)
+├── web/                        # หน้าเว็บแอปมือถือ (PWA: HTML/CSS/JS + กล้องสแกนบาร์โค้ด)
 ├── core/
 │   ├── __init__.py             # ข้อมูลชื่อและเวอร์ชันโปรแกรม
 │   ├── config.py               # จัดการ settings.json และขนาดถาดที่กำหนดเอง
@@ -93,7 +116,7 @@ traceflow-collector/
 │   ├── db.py                   # SQLite แบบ Thread-safe + Chunked query + Backup
 │   ├── fetcher.py              # Playwright + Chrome (Stop/Retry/Auto-Relogin/Headless) + Mock
 │   └── excel_writer.py         # สร้างรายงาน Excel, CSV และจัดระเบียบโฟลเดอร์
-├── tests/                      # ชุด Unit Tests (pytest)
+├── tests/                      # ชุด Unit & API Tests (pytest)
 ├── sample/numbers.txt          # ไฟล์ตัวอย่างข้อมูลจำลองสำหรับทดสอบ
 ├── site_config.example.json    # ตัวอย่างไฟล์ตั้งค่าเว็บ
 ├── TraceFlowCollector.spec     # สเปกสำหรับสร้าง .exe ด้วย PyInstaller

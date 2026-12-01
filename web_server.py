@@ -1,0 +1,842 @@
+"""TraceFlow Collector — Mobile Web App (PWA) & Factory PC Server
+
+รันบนเครื่อง PC ในวง LAN โรงงานเพื่อให้มือถือ (Android / iPhone) เปิดใช้งานผ่านเบราว์เซอร์
+หรือติดตั้งเป็น PWA บนหน้าจอหลัก (Add to Home Screen)
+
+ตัวอย่างการรัน:
+    python web_server.py
+    python web_server.py --host 0.0.0.0 --port 8000 --data-dir ./mobile_data
+"""
+
+from __future__ import annotations
+
+import argparse
+import socket
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from core import APP_NAME, APP_VERSION, config, excel_writer, fetcher, txt_reader
+from core.db import Database
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+MAX_LOGS = 250
+
+
+def detect_lan_ip() -> str:
+    """หา IP ของเครื่องในวง LAN เพื่อแสดงลิงก์สำหรับมือถือ"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+class LoginPayload(BaseModel):
+    username: str = ""
+    password: str = ""
+    mock_mode: bool = False
+
+
+class ScanPayload(BaseModel):
+    value: str
+
+
+class PastePayload(BaseModel):
+    text: str
+
+
+class SearchStartPayload(BaseModel):
+    field: str = "serial"
+    research_mode: str = "new"
+    headless_search: bool = False
+
+
+class SettingsPayload(BaseModel):
+    mode: str | None = None
+    trace_url: str | None = None
+    wbs_filter: list[str] | str | None = None
+    days_back: int | None = None
+    delay_seconds: float | None = None
+    timeout_seconds: int | None = None
+    max_retries: int | None = None
+    login_wait_minutes: int | None = None
+    headless_search: bool | None = None
+    tray: str | None = None
+    tray_sizes: dict[str, int] | str | None = None
+
+
+class ClearDbPayload(BaseModel):
+    backup: bool = True
+
+
+class ServerState:
+    """สถานะรวมของฝั่ง Server (Thread-safe สำหรับการเรียกจากมือถือหลายเครื่องพร้อมกัน)"""
+
+    def __init__(self, data_dir: Path, settings_path: Path | None = None):
+        self.lock = threading.RLock()
+        self.settings_path = settings_path or (data_dir / "mobile_settings.json")
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+        self.cfg = config.load(self.settings_path)
+        self.cfg["out_folder"] = str(self.data_dir)
+        self.db = Database(self.data_dir)
+        self.site_cfg, _ = fetcher.load_config(self.data_dir)
+        excel_writer.tidy(self.data_dir)
+
+        self.creds: tuple[str, str] | None = None  # เก็บใน RAM เท่านั้น ไม่บันทึกลงไฟล์
+        self.logged_in_user: str | None = None
+
+        self.batch_numbers: list[str] = []
+        self.batch_source: str = ""
+        self.scan_file: Path | None = None
+
+        self.worker: threading.Thread | None = None
+        self.stop_event = threading.Event()
+        self.job: dict[str, Any] = {
+            "running": False,
+            "cancelled": False,
+            "field": "serial",
+            "total": 0,
+            "done": 0,
+            "ok": 0,
+            "not_found": 0,
+            "failed": 0,
+            "rows": 0,
+            "message": "พร้อมใช้งาน",
+            "started_at": None,
+            "finished_at": None,
+            "logs": [],
+        }
+
+    def close(self) -> None:
+        self.stop_event.set()
+        with self.lock:
+            self.db.close()
+
+    def add_log(self, message: str, level: str = "info") -> None:
+        entry = {
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "level": level,
+            "message": message,
+        }
+        with self.lock:
+            self.job["logs"].append(entry)
+            if len(self.job["logs"]) > MAX_LOGS:
+                self.job["logs"] = self.job["logs"][-MAX_LOGS:]
+
+    def tray_size(self) -> int:
+        sizes = config.normalize_tray_sizes(self.cfg.get("tray_sizes"))
+        return sizes.get(self.cfg.get("tray", "PCB"), 24)
+
+    def build_trays(self, numbers: list[str] | None) -> dict[str, tuple[int, int]]:
+        if not numbers:
+            return {}
+        by_query = self.db.lookup_map(numbers)
+        size = self.tray_size()
+        trays: dict[str, tuple[int, int]] = {}
+        for i, n in enumerate(numbers):
+            pos = excel_writer.slot(i, size)
+            trays.setdefault(n, pos)
+            for sn in by_query.get(n, [n]):
+                trays.setdefault(sn, pos)
+        return trays
+
+    def batch_items(self) -> list[dict[str, Any]]:
+        with self.lock:
+            nums = list(self.batch_numbers)
+            size = self.tray_size()
+        if not nums:
+            return []
+        statuses = self.db.statuses_for(nums)
+        failed_set = self.db.failed_queries(nums)
+        items = []
+        for idx, n in enumerate(nums, start=1):
+            tray, at = excel_writer.slot(idx - 1, size)
+            st = (statuses.get(n) or {}).get("status", "pending")
+            if n in failed_set:
+                badge = "fail"
+            elif st == "done":
+                badge = "done"
+            elif st == "not_found":
+                badge = "not_found"
+            elif st == "error":
+                badge = "error"
+            else:
+                badge = "new"
+            items.append(
+                {
+                    "index": idx,
+                    "number": n,
+                    "tray": tray,
+                    "slot": at,
+                    "status": badge,
+                    "note": (statuses.get(n) or {}).get("note") or "",
+                }
+            )
+        return items
+
+    def kpis(self) -> dict[str, Any]:
+        with self.lock:
+            nums = list(self.batch_numbers)
+        if nums:
+            records = self.db.results_for(nums)
+            history = self.db.history_for(nums)
+            missing = self.db.missing_details(nums)
+            trays = self.build_trays(nums)
+        else:
+            records = self.db.results_for(None)
+            history = self.db.history_for(None)
+            missing = []
+            trays = {}
+        data = excel_writer.compute_kpis(records, history, missing=missing, trays=trays)
+        data["batch_count"] = len(nums)
+        return data
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            n = len(self.batch_numbers)
+            size = self.tray_size()
+            next_tray, next_slot = excel_writer.slot(n, size)
+            job_copy = dict(self.job)
+            job_copy["logs"] = list(self.job["logs"][-80:])
+            return {
+                "app": {"name": APP_NAME, "version": APP_VERSION, "lan_ip": detect_lan_ip()},
+                "auth": {
+                    "logged_in": self.logged_in_user is not None,
+                    "username": self.logged_in_user or self.cfg.get("username") or "",
+                    "mode": self.site_cfg.get("mode", "browser"),
+                },
+                "settings": {
+                    **self.site_cfg,
+                    "tray": self.cfg.get("tray", "PCB"),
+                    "tray_sizes": config.normalize_tray_sizes(self.cfg.get("tray_sizes")),
+                    "research_mode": self.cfg.get("research_mode", "new"),
+                    "search_field": self.cfg.get("search_field", "serial"),
+                },
+                "batch": {
+                    "source": self.batch_source,
+                    "count": n,
+                    "next_tray": next_tray,
+                    "next_slot": next_slot,
+                    "items": self.batch_items(),
+                },
+                "processes": self.db.processes(),
+                "db_stats": self.db.stats(),
+                "kpis": self.kpis(),
+                "job": job_copy,
+            }
+
+    def start_search(self, field: str, research_mode: str, headless_search: bool) -> dict[str, Any]:
+        if field not in fetcher.FIELDS:
+            raise HTTPException(status_code=400, detail=f"ไม่รู้จักช่องค้นหา '{field}'")
+        if research_mode not in ("new", "fail", "all"):
+            raise HTTPException(status_code=400, detail="research_mode ต้องเป็น new, fail หรือ all")
+
+        with self.lock:
+            if self.worker and self.worker.is_alive():
+                raise HTTPException(status_code=409, detail="กำลังค้นหาอยู่ กรุณารอให้เสร็จหรือกดหยุดก่อน")
+            if not self.batch_numbers:
+                raise HTTPException(status_code=400, detail="ยังไม่มีเลข Serial ในชุด — สแกน วางเลข หรืออัปโหลด .txt ก่อน")
+            nums = list(self.batch_numbers)
+            self.cfg["search_field"] = field
+            self.cfg["research_mode"] = research_mode
+            self.cfg["headless_search"] = headless_search
+            config.save(self.cfg, self.settings_path)
+
+            self.db.register(nums)
+            pending = self.db.pending_for(nums, mode=research_mode)
+            if not pending:
+                self.job.update(
+                    running=False,
+                    cancelled=False,
+                    field=field,
+                    total=0,
+                    done=0,
+                    ok=0,
+                    not_found=0,
+                    failed=0,
+                    rows=0,
+                    message="ทุกเลขในชุดมีข้อมูลในฐานข้อมูลครบแล้ว พร้อมส่งออกรายงานทันที",
+                    finished_at=datetime.now().strftime("%H:%M:%S"),
+                )
+                self.add_log("ทุกเลขมีข้อมูลครบแล้ว — ไม่ต้องค้นซ้ำ", "ok")
+                return {"started": False, "pending": 0, "message": self.job["message"]}
+
+            self.stop_event.clear()
+            self.job.update(
+                running=True,
+                cancelled=False,
+                field=field,
+                total=len(pending),
+                done=0,
+                ok=0,
+                not_found=0,
+                failed=0,
+                rows=0,
+                message=f"กำลังเริ่มต้นค้นหา {len(pending)} รายการ...",
+                started_at=datetime.now().strftime("%H:%M:%S"),
+                finished_at=None,
+            )
+            site_cfg = dict(self.site_cfg)
+            site_cfg["headless_search"] = headless_search
+            creds = self.creds
+
+            self.worker = threading.Thread(
+                target=self._run_worker,
+                args=(pending, field, site_cfg, creds),
+                daemon=True,
+            )
+            self.worker.start()
+            return {"started": True, "pending": len(pending), "message": self.job["message"]}
+
+    def _run_worker(
+        self,
+        pending: list[str],
+        field: str,
+        site_cfg: dict[str, Any],
+        creds: tuple[str, str] | None,
+    ) -> None:
+        total = len(pending)
+        if site_cfg.get("mode") == "mock":
+            self.add_log("เริ่มค้นหาในโหมดทดสอบ (Mock)", "warn")
+        else:
+            mode_txt = "Headless" if site_cfg.get("headless_search") else "เปิดหน้าต่าง"
+            self.add_log(f"กำลังเปิด Google Chrome บน PC ({mode_txt})...", "info")
+
+        ok = not_found = failed = rows = 0
+        cancelled = False
+        try:
+            with fetcher.open_session(
+                site_cfg,
+                lambda msg: self.add_log(msg, "info"),
+                creds,
+                stop_event=self.stop_event,
+            ) as search:
+                for i, number in enumerate(pending, start=1):
+                    if self.stop_event.is_set():
+                        cancelled = True
+                        break
+                    try:
+                        records, skipped, history = search(number, field)
+                        if records:
+                            serials = self.db.save_search_result(number, records, history)
+                            ok += 1
+                            rows += len(records)
+                            t_cnt = len({r["tracking"] for r in records})
+                            extra = f"{len(serials)} serial · " if field != "serial" else ""
+                            self.add_log(
+                                f"[{i}/{total}] {number} → {extra}{t_cnt} tracking · {len(records)} process",
+                                "ok",
+                            )
+                        else:
+                            not_found += 1
+                            note = (
+                                f"ข้ามทั้งหมดเพราะ WBS ({', '.join(sorted(set(skipped)))})"
+                                if skipped
+                                else "ไม่พบข้อมูลในระบบในช่วงวันที่ที่กำหนด"
+                            )
+                            self.db.mark(number, "not_found", 0, note)
+                            self.add_log(f"[{i}/{total}] {number} → ไม่พบข้อมูล ({note})", "warn")
+                    except fetcher.Cancelled:
+                        cancelled = True
+                        break
+                    except fetcher.Abort:
+                        raise
+                    except Exception as exc:
+                        failed += 1
+                        self.db.mark(number, "error", 0, str(exc))
+                        self.add_log(f"[{i}/{total}] {number} → ผิดพลาด: {exc}", "err")
+
+                    with self.lock:
+                        self.job.update(
+                            done=i,
+                            ok=ok,
+                            not_found=not_found,
+                            failed=failed,
+                            rows=rows,
+                            message=f"ทำไปแล้ว {i}/{total} ตัว (สำเร็จ {ok} · ไม่พบ {not_found} · พลาด {failed})",
+                        )
+        except fetcher.Cancelled:
+            cancelled = True
+        except Exception as exc:
+            self.add_log(f"หยุดค้นหา: {exc}", "err")
+
+        prefix = "หยุดค้นหากลางคัน" if cancelled else "ค้นหาเสร็จสิ้น"
+        summary = f"{prefix}: สำเร็จ {ok} · ไม่พบ {not_found} · ผิดพลาด {failed} · ได้ {rows} process"
+        self.add_log(summary, "warn" if cancelled else "ok")
+        with self.lock:
+            self.job.update(
+                running=False,
+                cancelled=cancelled,
+                ok=ok,
+                not_found=not_found,
+                failed=failed,
+                rows=rows,
+                message=summary,
+                finished_at=datetime.now().strftime("%H:%M:%S"),
+            )
+
+
+def create_app(data_dir: str | Path | None = None, settings_path: str | Path | None = None) -> FastAPI:
+    root_dir = Path(data_dir) if data_dir else (config.APP_DIR / "mobile_data")
+    state = ServerState(root_dir, Path(settings_path) if settings_path else None)
+
+    app = FastAPI(title=f"{APP_NAME} Mobile API", version=APP_VERSION)
+    app.state.tf = state
+
+    # ---- API Endpoints ----------------------------------------------
+
+    @app.get("/api/state")
+    def get_state():
+        return state.snapshot()
+
+    @app.post("/api/auth/login")
+    def auth_login(payload: LoginPayload):
+        if payload.mock_mode:
+            with state.lock:
+                state.creds = None
+                state.logged_in_user = None
+                state.site_cfg["mode"] = "mock"
+                fetcher.save_config(state.data_dir, state.site_cfg)
+            state.add_log("เปลี่ยนเป็นโหมดทดสอบ (Mock) จากมือถือ", "warn")
+            return {"ok": True, "mode": "mock"}
+
+        user = payload.username.strip()
+        if not user or not payload.password:
+            raise HTTPException(status_code=400, detail="กรุณากรอก User ID และรหัสผ่านให้ครบ")
+        try:
+            fetcher.login(user, payload.password, state.site_cfg)
+        except Exception as exc:
+            raise HTTPException(status_code=401, detail=str(exc).splitlines()[0][:200]) from None
+
+        with state.lock:
+            state.creds = (user, payload.password)
+            state.logged_in_user = user
+            state.cfg["username"] = user
+            config.save(state.cfg, state.settings_path)
+            state.site_cfg["mode"] = "browser"
+            fetcher.save_config(state.data_dir, state.site_cfg)
+        state.add_log(f"เข้าสู่ระบบสำเร็จ: {user}", "ok")
+        return {"ok": True, "username": user, "mode": "browser"}
+
+    @app.post("/api/auth/logout")
+    def auth_logout():
+        with state.lock:
+            state.creds = None
+            state.logged_in_user = None
+        state.add_log("ออกจากระบบแล้ว (ล้างรหัสผ่านจากหน่วยความจำ)", "info")
+        return {"ok": True}
+
+    @app.post("/api/batch/scan")
+    def batch_scan(payload: ScanPayload):
+        value = payload.value.strip()
+        if not value:
+            raise HTTPException(status_code=400, detail="ค่าที่สแกนว่างเปล่า")
+        with state.lock:
+            if value in state.batch_numbers:
+                pos = state.batch_numbers.index(value) + 1
+                raise HTTPException(status_code=409, detail=f"ยิงซ้ำ! มีอยู่ในลำดับที่ {pos} แล้ว")
+            if state.scan_file is None:
+                now = datetime.now()
+                state.scan_file = (
+                    state.data_dir / "Scan" / f"{now:%m-%d-%y}" / f"MobileScan_{now:%Y%m%d_%H%M%S}.txt"
+                )
+                state.scan_file.parent.mkdir(parents=True, exist_ok=True)
+                state.batch_source = state.scan_file.name
+            with state.scan_file.open("a", encoding="utf-8") as f:
+                f.write(value + "\n")
+            state.batch_numbers.append(value)
+            state.db.register([value])
+            idx = len(state.batch_numbers)
+            size = state.tray_size()
+            tray, at = excel_writer.slot(idx - 1, size)
+            next_tray, next_slot = excel_writer.slot(idx, size)
+        return {
+            "ok": True,
+            "index": idx,
+            "number": value,
+            "tray": tray,
+            "slot": at,
+            "next_tray": next_tray,
+            "next_slot": next_slot,
+            "count": idx,
+        }
+
+    @app.post("/api/batch/undo")
+    def batch_undo():
+        with state.lock:
+            if not state.batch_numbers:
+                raise HTTPException(status_code=400, detail="ไม่มีรายการให้ยกเลิก")
+            removed = state.batch_numbers.pop()
+            if state.scan_file is not None and state.scan_file.exists():
+                state.scan_file.write_text(
+                    ("\n".join(state.batch_numbers) + "\n") if state.batch_numbers else "",
+                    encoding="utf-8",
+                )
+        state.add_log(f"Undo รายการล่าสุด: {removed}", "warn")
+        return {"ok": True, "removed": removed, "count": len(state.batch_numbers)}
+
+    @app.post("/api/batch/clear")
+    def batch_clear():
+        with state.lock:
+            state.batch_numbers = []
+            state.scan_file = None
+            state.batch_source = ""
+        state.add_log("เริ่มชุดสแกน/รายการใหม่", "info")
+        return {"ok": True}
+
+    @app.post("/api/batch/paste")
+    def batch_paste(payload: PastePayload):
+        lines, dupes = txt_reader.parse_text_with_stats(payload.text)
+        if not lines:
+            raise HTTPException(status_code=400, detail="ไม่พบเลข Serial ในข้อความที่วาง")
+        now = datetime.now()
+        paste_file = state.data_dir / "Paste" / f"{now:%m-%d-%y}" / f"MobilePaste_{now:%Y%m%d_%H%M%S}.txt"
+        paste_file.parent.mkdir(parents=True, exist_ok=True)
+        paste_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with state.lock:
+            state.batch_numbers = lines
+            state.scan_file = None
+            state.batch_source = paste_file.name
+            state.db.register(lines)
+        state.add_log(f"นำเข้าจากการวางข้อมูล {len(lines)} เลข (ตัดซ้ำ {dupes})", "ok")
+        return {"ok": True, "count": len(lines), "duplicates": dupes, "source": paste_file.name}
+
+    @app.post("/api/batch/upload")
+    async def batch_upload(file: UploadFile = File(...)):
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="ไฟล์ที่อัปโหลดว่างเปล่า")
+        text = None
+        for enc in txt_reader.ENCODINGS:
+            try:
+                text = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = raw.decode("utf-8", errors="replace")
+        lines, dupes = txt_reader.parse_text_with_stats(text)
+        if not lines:
+            raise HTTPException(status_code=400, detail="ไม่พบเลข Serial ในไฟล์ .txt")
+        now = datetime.now()
+        safe_name = excel_writer.INVALID_FILE.sub("-", file.filename or "upload.txt")
+        dest = state.data_dir / "Paste" / f"{now:%m-%d-%y}" / f"{now:%H%M%S}_{safe_name}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with state.lock:
+            state.batch_numbers = lines
+            state.scan_file = None
+            state.batch_source = safe_name
+            state.db.register(lines)
+        state.add_log(f"อัปโหลดไฟล์ {safe_name}: {len(lines)} เลข (ตัดซ้ำ {dupes})", "ok")
+        return {"ok": True, "count": len(lines), "duplicates": dupes, "source": safe_name}
+
+    @app.post("/api/search/start")
+    def search_start(payload: SearchStartPayload):
+        return state.start_search(payload.field, payload.research_mode, payload.headless_search)
+
+    @app.post("/api/search/stop")
+    def search_stop():
+        state.stop_event.set()
+        state.add_log("รับคำสั่งหยุดการค้นหาจากมือถือ...", "warn")
+        return {"ok": True}
+
+    @app.get("/api/search/status")
+    def search_status():
+        return state.snapshot()
+
+    def _scope_numbers(scope: str) -> tuple[list[str] | None, str]:
+        if scope == "batch":
+            with state.lock:
+                nums = list(state.batch_numbers)
+                field = state.cfg.get("search_field", "serial")
+            if not nums:
+                raise HTTPException(status_code=400, detail="ยังไม่มีชุดรายการ Serial ปัจจุบัน")
+            label = fetcher.FIELDS.get(field, ("Serial", None))[0].replace(" ", "")
+            return nums, label
+        if scope == "all":
+            return None, "ทั้งหมด"
+        if scope == "7d":
+            return state.db.numbers_since(7), "ย้อนหลัง7วัน"
+        if scope == "30d":
+            return state.db.numbers_since(30), "ย้อนหลัง30วัน"
+        raise HTTPException(status_code=400, detail="scope ไม่ถูกต้อง (ใช้ batch, all, 7d, 30d)")
+
+    @app.get("/api/results")
+    def get_results(scope: str = Query("batch")):
+        with state.lock:
+            has_batch = bool(state.batch_numbers)
+        if scope == "batch" and not has_batch:
+            return {
+                "kpis": state.kpis(),
+                "serials": [],
+                "odd_tracking": {"main": None, "items": []},
+                "missing": [],
+            }
+        nums, _ = _scope_numbers(scope)
+        records = state.db.results_for(nums)
+        history = state.db.history_for(nums)
+        missing = state.db.missing_details(nums) if scope == "batch" and nums else []
+        trays = state.build_trays(nums) if scope == "batch" and nums else {}
+        main, odd = excel_writer.odd_tracking(records) if trays else (None, {})
+
+        # จัดกลุ่มข้อมูลต่อ serial เพื่อแสดงบนจอมือถืออย่างกระชับ
+        by_sn_rec: dict[str, list[dict]] = {}
+        for r in records:
+            by_sn_rec.setdefault(r["number"], []).append(r)
+        by_sn_hist: dict[str, list[dict]] = {}
+        for h in history:
+            by_sn_hist.setdefault(h["number"], []).append(h)
+
+        in_db = set(by_sn_rec)
+        by_query = state.db.lookup_map(nums) if nums else {}
+        ordered = [sn for n in (nums or []) for sn in by_query.get(n, [n]) if sn in in_db]
+        sn_order = list(dict.fromkeys([*ordered, *by_sn_rec.keys()]))
+
+        serial_cards = []
+        for sn in sn_order:
+            recs = by_sn_rec[sn]
+            hist = by_sn_hist.get(sn, [])
+            tray, at = trays.get(sn, (None, None))
+            models = list(dict.fromkeys(r["model"] for r in recs if r.get("model")))
+            trackings = list(dict.fromkeys(r["tracking"] for r in recs if r.get("tracking")))
+            has_fail = any((r.get("result") or "").lower() == "fail" for r in (hist or recs))
+            latest_fail = any((r.get("result") or "").lower() == "fail" for r in recs)
+
+            # สรุป History ต่อ Process
+            procs: dict[str, list[dict]] = {}
+            for h in hist:
+                procs.setdefault(h["process"], []).append(h)
+            proc_list = []
+            for proc_name, hs in procs.items():
+                results_seq, counts, symptoms, stations = excel_writer._entries(hs)
+                proc_list.append(
+                    {
+                        "process": proc_name,
+                        "entries": len(hs),
+                        "pass": counts["pass"],
+                        "fail": counts["fail"],
+                        "latest": results_seq[-1],
+                        "sequence": excel_writer._runs(results_seq),
+                        "symptom": symptoms or "",
+                        "station": stations or "",
+                    }
+                )
+            serial_cards.append(
+                {
+                    "serial": sn,
+                    "tray": tray,
+                    "slot": at,
+                    "model": ", ".join(models),
+                    "tracking": ", ".join(trackings),
+                    "is_odd": sn in odd,
+                    "ever_failed": has_fail,
+                    "latest_fail": latest_fail,
+                    "process_count": len(recs),
+                    "history_count": len(hist),
+                    "processes": proc_list,
+                }
+            )
+
+        odd_items = [
+            {
+                "serial": sn,
+                "tray": trays.get(sn, (None, None))[0],
+                "slot": trays.get(sn, (None, None))[1],
+                "trackings": ts,
+            }
+            for sn, ts in odd.items()
+        ]
+        missing_out = [
+            {
+                **m,
+                "tray": trays.get(m["number"], (None, None))[0],
+                "slot": trays.get(m["number"], (None, None))[1],
+            }
+            for m in missing
+        ]
+        return {
+            "kpis": excel_writer.compute_kpis(records, history, missing=missing, trays=trays),
+            "serials": serial_cards,
+            "odd_tracking": {"main": main, "items": odd_items},
+            "missing": missing_out,
+        }
+
+    @app.get("/api/export/excel")
+    def export_excel(scope: str = Query("batch"), process: str = Query("")):
+        nums, label = _scope_numbers(scope)
+        records = state.db.results_for(nums)
+        missing = state.db.missing_details(nums) if scope == "batch" and nums else []
+        if not records and not missing:
+            raise HTTPException(status_code=400, detail="ยังไม่มีข้อมูลให้ส่งออก Excel")
+        in_db = {r["number"] for r in records}
+        by_query = state.db.lookup_map(nums) if nums else {}
+        ordered = [sn for n in (nums or []) for sn in by_query.get(n, [n]) if sn in in_db]
+        sn_list = list(dict.fromkeys([*ordered, *(r["number"] for r in records)]))
+        trays = state.build_trays(nums) if scope == "batch" else {}
+        proc_val = process.strip() or None
+
+        path = excel_writer.export_path(state.data_dir, label)
+        excel_writer.write(
+            path,
+            records,
+            state.db.history_for(nums),
+            title=f"Mobile · {label}",
+            order=sn_list,
+            trays=trays,
+            process=proc_val,
+            missing=missing,
+        )
+        sn_path = path.with_name(path.stem + "_Serial.txt")
+        sn_path.write_text("\n".join(sn_list), encoding="utf-8")
+        return FileResponse(
+            path,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename=path.name,
+        )
+
+    @app.get("/api/export/csv")
+    def export_csv(scope: str = Query("batch")):
+        nums, label = _scope_numbers(scope)
+        records = state.db.results_for(nums)
+        if not records:
+            raise HTTPException(status_code=400, detail="ยังไม่มีข้อมูลให้ส่งออก CSV")
+        trays = state.build_trays(nums) if scope == "batch" else {}
+        path = excel_writer.export_path(state.data_dir, label, suffix=".csv")
+        excel_writer.write_csv(path, records, trays=trays)
+        return FileResponse(path, media_type="text/csv; charset=utf-8", filename=path.name)
+
+    @app.get("/api/export/serials")
+    def export_serials(scope: str = Query("batch")):
+        nums, label = _scope_numbers(scope)
+        records = state.db.results_for(nums)
+        in_db = {r["number"] for r in records}
+        by_query = state.db.lookup_map(nums) if nums else {}
+        ordered = [sn for n in (nums or []) for sn in by_query.get(n, [n]) if sn in in_db]
+        sn_list = list(dict.fromkeys([*ordered, *(r["number"] for r in records)]))
+        if not sn_list:
+            raise HTTPException(status_code=400, detail="ยังไม่มี Serial ที่ค้นเจอให้ส่งออก")
+        return PlainTextResponse(
+            "\n".join(sn_list) + "\n",
+            headers={"Content-Disposition": f'attachment; filename="{label}_Serial.txt"'},
+        )
+
+    @app.put("/api/settings")
+    def update_settings(payload: SettingsPayload):
+        with state.lock:
+            if state.worker and state.worker.is_alive():
+                raise HTTPException(status_code=409, detail="กรุณาหยุดการค้นหาก่อนแก้การตั้งค่า")
+            site = dict(state.site_cfg)
+            if payload.mode in ("browser", "mock"):
+                site["mode"] = payload.mode
+            if payload.trace_url is not None:
+                url = payload.trace_url.strip()
+                if not url.startswith(("http://", "https://")):
+                    raise HTTPException(status_code=400, detail="URL ต้องขึ้นต้นด้วย http:// หรือ https://")
+                site["trace_url"] = url
+            if payload.wbs_filter is not None:
+                if isinstance(payload.wbs_filter, str):
+                    site["wbs_filter"] = [w.strip() for w in payload.wbs_filter.split(",") if w.strip()]
+                else:
+                    site["wbs_filter"] = [str(w).strip() for w in payload.wbs_filter if str(w).strip()]
+            if payload.days_back is not None:
+                site["days_back"] = max(1, int(payload.days_back))
+            if payload.delay_seconds is not None:
+                site["delay_seconds"] = max(0.0, float(payload.delay_seconds))
+            if payload.timeout_seconds is not None:
+                site["timeout_seconds"] = max(5, int(payload.timeout_seconds))
+            if payload.max_retries is not None:
+                site["max_retries"] = max(0, int(payload.max_retries))
+            if payload.login_wait_minutes is not None:
+                site["login_wait_minutes"] = max(1, int(payload.login_wait_minutes))
+            if payload.headless_search is not None:
+                site["headless_search"] = bool(payload.headless_search)
+                state.cfg["headless_search"] = bool(payload.headless_search)
+
+            if payload.tray_sizes is not None:
+                if isinstance(payload.tray_sizes, str):
+                    state.cfg["tray_sizes"] = config.parse_tray_sizes_text(payload.tray_sizes)
+                else:
+                    state.cfg["tray_sizes"] = config.normalize_tray_sizes(payload.tray_sizes)
+            if payload.tray is not None:
+                sizes = config.normalize_tray_sizes(state.cfg.get("tray_sizes"))
+                if payload.tray in sizes:
+                    state.cfg["tray"] = payload.tray
+
+            fetcher.save_config(state.data_dir, site)
+            state.site_cfg = site
+            config.save(state.cfg, state.settings_path)
+        state.add_log("อัปเดตการตั้งค่าเรียบร้อยแล้ว", "ok")
+        return state.snapshot()
+
+    @app.post("/api/db/clear")
+    def clear_db(payload: ClearDbPayload):
+        with state.lock:
+            if state.worker and state.worker.is_alive():
+                raise HTTPException(status_code=409, detail="รอให้ค้นหาเสร็จก่อนค่อยล้างฐานข้อมูล")
+            bak_name = None
+            if payload.backup:
+                bak = state.db.backup()
+                bak_name = bak.name
+            state.db.close()
+            (state.data_dir / "tracking.db").unlink(missing_ok=True)
+            state.db = Database(state.data_dir)
+        state.add_log(
+            f"ล้างฐานข้อมูลแล้ว" + (f" (สำรองไว้ที่ {bak_name})" if bak_name else ""),
+            "warn",
+        )
+        return {"ok": True, "backup": bak_name}
+
+    # ---- เสิร์ฟหน้าเว็บ Mobile PWA -----------------------------------
+
+    @app.get("/", include_in_schema=False)
+    def serve_index():
+        return FileResponse(WEB_DIR / "index.html")
+
+    if WEB_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=f"{APP_NAME} — Mobile PWA & Factory Server")
+    parser.add_argument("--host", default="0.0.0.0", help="Host ที่เปิดรับการเชื่อมต่อ (ค่าเริ่มต้น 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8000, help="พอร์ต (ค่าเริ่มต้น 8000)")
+    parser.add_argument(
+        "--data-dir",
+        default=str(config.APP_DIR / "mobile_data"),
+        help="โฟลเดอร์เก็บ tracking.db, Excel, Scan และ site_config.json",
+    )
+    args = parser.parse_args()
+
+    import uvicorn
+
+    lan_ip = detect_lan_ip()
+    print("=" * 60)
+    print(f"  {APP_NAME} v{APP_VERSION} — Mobile Server")
+    print("=" * 60)
+    print(f"  เปิดบนเครื่องนี้  : http://127.0.0.1:{args.port}")
+    print(f"  เปิดบนมือถือ (Wi-Fi เดียวกัน): http://{lan_ip}:{args.port}")
+    print(f"  โฟลเดอร์ข้อมูล   : {Path(args.data_dir).resolve()}")
+    print("=" * 60)
+    print("  วิธีติดตั้งเป็นแอปบนมือถือ:")
+    print("  • Android (Chrome) : กดเมนู ⋮ -> เพิ่มลงหน้าจอหลัก (Install App)")
+    print("  • iPhone (Safari)  : กดปุ่มแชร์ -> เพิ่มไปยังหน้าจอโฮม")
+    print("=" * 60)
+
+    uvicorn.run(create_app(data_dir=args.data_dir), host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()
