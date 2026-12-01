@@ -61,16 +61,15 @@
             </div>
           </div>
 
-          <div class="btn-grid-2">
-            <button id="btnCamera" class="btn btn-outline" type="button">📷 สแกนด้วยกล้อง</button>
-            <button id="btnUndo" class="btn btn-outline" type="button">↩ Undo ล่าสุด</button>
+          <div class="btn-grid-3">
+            <button id="btnCamera" class="btn btn-outline btn-sm" type="button">📷 กล้องสด</button>
+            <label class="btn btn-outline btn-sm" for="photoScanInput">📸 ถ่ายรูปสแกน</label>
+            <button id="btnUndo" class="btn btn-outline btn-sm" type="button">↩ Undo</button>
           </div>
+          <input id="photoScanInput" type="file" accept="image/*" capture="environment" class="hidden" />
 
           <div id="cameraBox" class="camera-box">
-            <div class="camera-viewport">
-              <video id="cameraVideo" playsinline muted></video>
-              <div class="scan-reticle"></div>
-            </div>
+            <div id="qrReader" class="camera-viewport"></div>
             <div id="cameraHint" class="camera-hint">เล็งบาร์โค้ดหรือ QR ให้อยู่ในกรอบ</div>
             <button id="btnCameraClose" class="btn btn-outline btn-sm" type="button">ปิดกล้อง</button>
           </div>
@@ -348,6 +347,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <script src="/static/vendor/html5-qrcode.min.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

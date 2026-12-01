@@ -11,16 +11,17 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import socket
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from core import APP_NAME, APP_VERSION, config, excel_writer, fetcher, txt_reader
 from core.db import Database
@@ -37,6 +38,66 @@ def detect_lan_ip() -> str:
             return s.getsockname()[0]
     except OSError:
         return "127.0.0.1"
+
+
+def ensure_self_signed_cert(cert_dir: str | Path, lan_ip: str) -> tuple[Path, Path]:
+    """สร้างใบรับรอง SSL (Self-signed) สำหรับเปิด HTTPS ในวง LAN เพื่อให้กล้องมือถือทำงานได้"""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    out_dir = Path(cert_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cert_path = out_dir / "cert.pem"
+    key_path = out_dir / "key.pem"
+    ip_marker = out_dir / "lan_ip.txt"
+
+    if cert_path.exists() and key_path.exists() and ip_marker.exists():
+        if ip_marker.read_text(encoding="utf-8").strip() == lan_ip:
+            return cert_path, key_path
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = issuer = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COMMON_NAME, lan_ip),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, APP_NAME),
+        ]
+    )
+    san_entries: list[x509.GeneralName] = [
+        x509.DNSName("localhost"),
+        x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+    ]
+    try:
+        ip_obj = ipaddress.ip_address(lan_ip)
+        if lan_ip != "127.0.0.1":
+            san_entries.append(x509.IPAddress(ip_obj))
+    except ValueError:
+        san_entries.append(x509.DNSName(lan_ip))
+
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=365))
+        .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+
+    key_path.write_bytes(
+        key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        )
+    )
+    cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    ip_marker.write_text(lan_ip, encoding="utf-8")
+    return cert_path, key_path
 
 
 class LoginPayload(BaseModel):
@@ -814,6 +875,11 @@ def main() -> None:
     parser.add_argument("--host", default="0.0.0.0", help="Host ที่เปิดรับการเชื่อมต่อ (ค่าเริ่มต้น 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8000, help="พอร์ต (ค่าเริ่มต้น 8000)")
     parser.add_argument(
+        "--https",
+        action="store_true",
+        help="เปิดโหมด HTTPS (สร้างใบรับรองอัตโนมัติ) เพื่อให้เปิดกล้องสแกนบนมือถือ Android/iPhone ได้",
+    )
+    parser.add_argument(
         "--data-dir",
         default=str(config.APP_DIR / "mobile_data"),
         help="โฟลเดอร์เก็บ tracking.db, Excel, Scan และ site_config.json",
@@ -823,19 +889,31 @@ def main() -> None:
     import uvicorn
 
     lan_ip = detect_lan_ip()
-    print("=" * 60)
-    print(f"  {APP_NAME} v{APP_VERSION} — Mobile Server")
-    print("=" * 60)
-    print(f"  เปิดบนเครื่องนี้  : http://127.0.0.1:{args.port}")
-    print(f"  เปิดบนมือถือ (Wi-Fi เดียวกัน): http://{lan_ip}:{args.port}")
-    print(f"  โฟลเดอร์ข้อมูล   : {Path(args.data_dir).resolve()}")
-    print("=" * 60)
-    print("  วิธีติดตั้งเป็นแอปบนมือถือ:")
-    print("  • Android (Chrome) : กดเมนู ⋮ -> เพิ่มลงหน้าจอหลัก (Install App)")
-    print("  • iPhone (Safari)  : กดปุ่มแชร์ -> เพิ่มไปยังหน้าจอโฮม")
-    print("=" * 60)
+    scheme = "https" if args.https else "http"
+    ssl_kwargs: dict[str, Any] = {}
+    if args.https:
+        cert_path, key_path = ensure_self_signed_cert(Path(args.data_dir) / "ssl", lan_ip)
+        ssl_kwargs["ssl_certfile"] = str(cert_path)
+        ssl_kwargs["ssl_keyfile"] = str(key_path)
 
-    uvicorn.run(create_app(data_dir=args.data_dir), host=args.host, port=args.port)
+    print("=" * 64)
+    print(f"  {APP_NAME} v{APP_VERSION} — Mobile Server ({scheme.upper()})")
+    print("=" * 64)
+    print(f"  เปิดบนเครื่องนี้               : {scheme}://127.0.0.1:{args.port}")
+    print(f"  เปิดบนมือถือ (Wi-Fi เดียวกัน) : {scheme}://{lan_ip}:{args.port}")
+    print(f"  โฟลเดอร์ข้อมูล                : {Path(args.data_dir).resolve()}")
+    print("=" * 64)
+    if args.https:
+        print("  โหมด HTTPS พร้อมเปิดกล้องมือถือแล้ว!")
+        print("  • ครั้งแรกบนมือถือจะขึ้นคำเตือนใบรับรอง (Self-signed):")
+        print("    Android (Chrome): กด 'ขั้นสูง (Advanced)' -> 'ดำเนินการต่อไปยัง...'")
+        print("    iPhone  (Safari): กด 'แสดงรายละเอียด' -> 'ไปที่เว็บไซต์นี้'")
+    else:
+        print("  หมายเหตุ: หากต้องการใช้กล้องสแกนสดบนมือถือ ให้รันเพิ่ม --https:")
+        print(f"    python web_server.py --host 0.0.0.0 --port {args.port} --https")
+    print("=" * 64)
+
+    uvicorn.run(create_app(data_dir=args.data_dir), host=args.host, port=args.port, **ssl_kwargs)
 
 
 if __name__ == "__main__":

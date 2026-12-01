@@ -1,8 +1,9 @@
-const CACHE_NAME = "traceflow-pwa-v1";
+const CACHE_NAME = "traceflow-pwa-v2";
 const APP_SHELL = [
   "/",
   "/static/styles.css",
   "/static/app.js",
+  "/static/vendor/html5-qrcode.min.js",
   "/static/icon.svg",
   "/static/manifest.webmanifest",
 ];

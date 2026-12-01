@@ -25,6 +25,8 @@ Scan/
 Paste/
 out_test/
 mobile_data/
+ssl/
+*.pem
 result/
 serial/
 

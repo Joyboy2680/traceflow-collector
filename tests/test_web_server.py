@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
-from web_server import create_app
+from web_server import create_app, ensure_self_signed_cert
 
 
 def _wait_job_done(client: TestClient, timeout: float = 5.0) -> dict:
@@ -31,7 +31,21 @@ def test_pwa_shell_and_static_assets(tmp_path: Path):
 
         s = client.get("/static/sw.js")
         assert s.status_code == 200
+
+        v = client.get("/static/vendor/html5-qrcode.min.js")
+        assert v.status_code == 200
+        assert len(v.content) > 50_000
     app.state.tf.close()
+
+
+def test_self_signed_https_cert_generation(tmp_path: Path):
+    cert, key = ensure_self_signed_cert(tmp_path / "ssl", "192.168.1.50")
+    assert cert.exists() and key.exists()
+    assert b"BEGIN CERTIFICATE" in cert.read_bytes()
+    assert b"BEGIN RSA PRIVATE KEY" in key.read_bytes()
+    # เรียกซ้ำด้วย IP เดิมต้องใช้ไฟล์เดิม
+    cert2, key2 = ensure_self_signed_cert(tmp_path / "ssl", "192.168.1.50")
+    assert cert2 == cert and key2 == key
 
 
 def test_mobile_scan_undo_search_results_and_exports(tmp_path: Path):

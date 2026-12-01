@@ -365,68 +365,146 @@
     }
   });
 
-  // ---- Camera Barcode Scanner (Native BarcodeDetector API) --------
-  function stopCamera() {
-    if (state.cameraRaf) cancelAnimationFrame(state.cameraRaf);
-    state.cameraRaf = null;
-    if (state.cameraStream) {
-      state.cameraStream.getTracks().forEach((t) => t.stop());
-      state.cameraStream = null;
+  // ---- Universal Camera Scanner (Android Chrome + iPhone Safari + Photo Capture) ----
+  let html5Scanner = null;
+  let cameraOpen = false;
+
+  async function stopCamera() {
+    cameraOpen = false;
+    if (html5Scanner) {
+      try {
+        if (html5Scanner.isScanning) {
+          await html5Scanner.stop();
+        }
+        await html5Scanner.clear();
+      } catch (_) {}
+      html5Scanner = null;
     }
     $("cameraBox").classList.remove("open");
+    $("btnCamera").textContent = "📷 กล้องสด";
   }
 
-  $("btnCameraClose").addEventListener("click", stopCamera);
-  $("btnCamera").addEventListener("click", async () => {
-    if (state.cameraStream) {
-      stopCamera();
-      return;
-    }
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      toast("เบราว์เซอร์บล็อกกล้องบน HTTP — ใช้เครื่องยิงบาร์โค้ด/พิมพ์ หรือเปิดผ่าน HTTPS", "err");
-      $("cameraHint").textContent =
-        "เบราว์เซอร์มือถืออนุญาตกล้องเฉพาะ HTTPS หรือ localhost (บน Android Chrome สามารถเพิ่ม IP เครื่อง PC ใน chrome://flags/#unsafely-treat-insecure-origin-as-secure)";
-      $("cameraBox").classList.add("open");
-      return;
-    }
-    if (!("BarcodeDetector" in window)) {
-      toast("เบราว์เซอร์นี้ยังไม่รองรับ BarcodeDetector — แนะนำ Chrome บน Android", "err");
-      return;
-    }
-    try {
-      const detector = new window.BarcodeDetector({
-        formats: ["code_128", "code_39", "qr_code", "data_matrix", "ean_13", "ean_8", "pdf417"],
-      });
-      state.cameraStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
-        audio: false,
-      });
-      const video = $("cameraVideo");
-      video.srcObject = state.cameraStream;
-      await video.play();
-      $("cameraHint").textContent = "เล็งบาร์โค้ดหรือ QR ให้อยู่ในกรอบ — ระบบจะบันทึกอัตโนมัติ";
-      $("cameraBox").classList.add("open");
+  $("btnCameraClose").addEventListener("click", () => stopCamera());
 
-      const tick = async () => {
-        if (!state.cameraStream) return;
-        try {
-          const codes = await detector.detect(video);
-          if (codes.length) {
-            const val = (codes[0].rawValue || "").trim();
-            const now = Date.now();
-            if (val && (val !== state.lastCameraCode || now - state.lastCameraAt > 2500)) {
-              state.lastCameraCode = val;
-              state.lastCameraAt = now;
-              await submitScan(val);
-            }
+  $("btnCamera").addEventListener("click", async () => {
+    if (cameraOpen) {
+      await stopCamera();
+      return;
+    }
+
+    const isSecure =
+      window.isSecureContext ||
+      location.hostname === "localhost" ||
+      location.hostname === "127.0.0.1";
+
+    if (!isSecure || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      $("cameraHint").innerHTML =
+        "<strong>เปิดกล้องสดไม่ได้เพราะเชื่อมผ่าน HTTP ธรรมดา</strong><br/>" +
+        "• วิธีที่ 1 (ใช้ได้ทันที): กดปุ่ม <strong>📸 ถ่ายรูปสแกน</strong> ด้านบนแทน<br/>" +
+        "• วิธีที่ 2 (สแกนสดต่อเนื่อง): บน PC ให้รัน <code>python web_server.py --https</code> แล้วเปิดลิงก์ <code>https://...</code> บนมือถือ";
+      $("cameraBox").classList.add("open");
+      toast("ต้องใช้ HTTPS สำหรับกล้องสด หรือใช้ปุ่ม 'ถ่ายรูปสแกน' แทนได้ทันที", "err");
+      return;
+    }
+
+    if (typeof window.Html5Qrcode === "undefined") {
+      toast("โหลดตัวอ่านบาร์โค้ดไม่สำเร็จ กรุณารีเฟรชหน้าเว็บ", "err");
+      return;
+    }
+
+    try {
+      $("cameraBox").classList.add("open");
+      $("cameraHint").textContent = "กำลังเปิดกล้องหลัง... กรุณากดอนุญาต (Allow) หากเบราว์เซอร์ถาม";
+      $("btnCamera").textContent = "⏹ ปิดกล้อง";
+      cameraOpen = true;
+
+      html5Scanner = new window.Html5Qrcode("qrReader", { verbose: false });
+      const formats = window.Html5QrcodeSupportedFormats
+        ? [
+            window.Html5QrcodeSupportedFormats.CODE_128,
+            window.Html5QrcodeSupportedFormats.CODE_39,
+            window.Html5QrcodeSupportedFormats.QR_CODE,
+            window.Html5QrcodeSupportedFormats.DATA_MATRIX,
+            window.Html5QrcodeSupportedFormats.EAN_13,
+            window.Html5QrcodeSupportedFormats.EAN_8,
+            window.Html5QrcodeSupportedFormats.PDF_417,
+            window.Html5QrcodeSupportedFormats.ITF,
+          ]
+        : undefined;
+
+      await html5Scanner.start(
+        { facingMode: "environment" },
+        {
+          fps: 10,
+          qrbox: { width: 260, height: 140 },
+          aspectRatio: 1.333,
+          formatsToSupport: formats,
+        },
+        async (decodedText) => {
+          const val = String(decodedText || "").trim();
+          const now = Date.now();
+          if (val && (val !== state.lastCameraCode || now - state.lastCameraAt > 2200)) {
+            state.lastCameraCode = val;
+            state.lastCameraAt = now;
+            await submitScan(val);
           }
-        } catch (_) {}
-        state.cameraRaf = requestAnimationFrame(tick);
-      };
-      state.cameraRaf = requestAnimationFrame(tick);
+        },
+        () => {}
+      );
+      $("cameraHint").textContent = "เล็งบาร์โค้ด / QR / DataMatrix ในกรอบ — ระบบจะบันทึกอัตโนมัติ";
     } catch (err) {
-      stopCamera();
-      toast(`เปิดกล้องไม่ได้: ${err.message}`, "err");
+      await stopCamera();
+      $("cameraHint").textContent = `เปิดกล้องไม่สำเร็จ: ${err?.message || err} (ลองใช้ปุ่ม 📸 ถ่ายรูปสแกน แทนได้)`;
+      $("cameraBox").classList.add("open");
+      toast("เปิดกล้องสดไม่ได้ — ลองใช้ปุ่ม 'ถ่ายรูปสแกน' แทน", "err");
+    }
+  });
+
+  // ถ่ายรูปสแกนด้วยกล้องระบบ (ทำงานได้ทั้ง Android และ iPhone แม้เปิดผ่าน HTTP ธรรมดา!)
+  $("photoScanInput").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    toast("กำลังอ่านบาร์โค้ดจากรูปถ่าย...");
+    try {
+      let decoded = "";
+      if ("BarcodeDetector" in window) {
+        try {
+          const bmp = await createImageBitmap(file);
+          const det = new window.BarcodeDetector({
+            formats: ["code_128", "code_39", "qr_code", "data_matrix", "ean_13", "ean_8", "pdf417"],
+          });
+          const found = await det.detect(bmp);
+          if (found.length) decoded = (found[0].rawValue || "").trim();
+        } catch (_) {}
+      }
+      if (!decoded && typeof window.Html5Qrcode !== "undefined") {
+        const tmpId = "photoDecodeHidden";
+        let host = $(tmpId);
+        if (!host) {
+          host = document.createElement("div");
+          host.id = tmpId;
+          host.className = "hidden";
+          document.body.appendChild(host);
+        }
+        const reader = new window.Html5Qrcode(tmpId, { verbose: false });
+        try {
+          decoded = String(await reader.scanFile(file, false)).trim();
+        } finally {
+          try {
+            reader.clear();
+          } catch (_) {}
+        }
+      }
+      if (!decoded) {
+        beep(false);
+        toast("อ่านบาร์โค้ดจากรูปไม่เจอ — ลองถ่ายใกล้ขึ้นและให้โฟกัสชัด", "err");
+        return;
+      }
+      await submitScan(decoded);
+    } catch (err) {
+      beep(false);
+      toast("อ่านบาร์โค้ดจากรูปไม่เจอ — ลองถ่ายให้ชัดและแสงพอ", "err");
     }
   });
 
