@@ -1,0 +1,109 @@
+"""จัดการค่าตั้งต้นของโปรแกรม (settings.json)
+
+เก็บเฉพาะการตั้งค่าการใช้งานและชื่อผู้ใช้ (ไม่บันทึกรหัสผ่านลงไฟล์)
+"""
+
+import json
+import sys
+from pathlib import Path
+
+# ตอนแพ็กเป็น .exe ให้เก็บไฟล์ตั้งค่าข้างไฟล์ .exe (ไม่ใช่โฟลเดอร์ชั่วคราวของ PyInstaller)
+APP_DIR = (
+    Path(sys.executable).parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent.parent
+)
+PATH = APP_DIR / "settings.json"
+
+DEFAULT_TRAY_SIZES = {
+    "PCB": 24,
+    "Radome": 18,
+}
+
+DEFAULTS = {
+    "username": "",          # จำเฉพาะชื่อผู้ใช้ รหัสผ่านอยู่ในหน่วยความจำเท่านั้น
+    "txt_file": "",
+    "out_folder": "",
+    "search_field": "serial",  # serial / panelSerial / serialAssy
+    "tray": "PCB",
+    "tray_sizes": dict(DEFAULT_TRAY_SIZES),
+    "view_process": "",        # PROCESS ที่เจาะดู ("" = ไม่เจาะ)
+    "research_mode": "new",    # new / fail / all
+    "headless_search": False,  # ซ่อนหน้าต่าง Chrome ระหว่างค้นหา
+    "appearance": "dark",      # dark / light / system
+}
+
+
+def normalize_tray_sizes(raw) -> dict[str, int]:
+    """ตรวจสอบและทำความสะอาดขนาดถาดให้เป็น {ชื่อถาด: จำนวนบวก} เสมอ"""
+    cleaned: dict[str, int] = {}
+    if isinstance(raw, dict):
+        for name, size in raw.items():
+            key = str(name).strip()
+            try:
+                val = int(size)
+            except (TypeError, ValueError):
+                continue
+            if key and val > 0:
+                cleaned[key] = val
+    return cleaned or dict(DEFAULT_TRAY_SIZES)
+
+
+def parse_tray_sizes_text(text: str) -> dict[str, int]:
+    """แปลงข้อความรูปแบบ 'PCB=24, Radome=18' เป็น dict ขนาดถาด"""
+    result: dict[str, int] = {}
+    for part in str(text or "").replace("\n", ",").split(","):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        name, raw_val = part.split("=", 1)
+        name = name.strip()
+        try:
+            val = int(raw_val.strip())
+        except ValueError:
+            continue
+        if name and val > 0:
+            result[name] = val
+    return result or dict(DEFAULT_TRAY_SIZES)
+
+
+def format_tray_sizes_text(tray_sizes: dict[str, int]) -> str:
+    """แปลง dict ขนาดถาดเป็นข้อความสำหรับแสดงในหน้าตั้งค่า"""
+    return ", ".join(f"{k}={v}" for k, v in normalize_tray_sizes(tray_sizes).items())
+
+
+def load(path: Path | None = None) -> dict:
+    """โหลด settings.json พร้อมผสานค่าเริ่มต้นอย่างปลอดภัย"""
+    target = Path(path) if path else PATH
+    cfg = dict(DEFAULTS)
+    cfg["tray_sizes"] = dict(DEFAULT_TRAY_SIZES)
+    if target.exists():
+        try:
+            saved = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                for key in DEFAULTS:
+                    if key in saved:
+                        cfg[key] = saved[key]
+        except (json.JSONDecodeError, OSError):
+            pass  # ไฟล์เสีย -> ใช้ค่าเริ่มต้นแทน
+    cfg["tray_sizes"] = normalize_tray_sizes(cfg.get("tray_sizes"))
+    if cfg["tray"] not in cfg["tray_sizes"]:
+        cfg["tray"] = next(iter(cfg["tray_sizes"]))
+    if cfg["research_mode"] not in ("new", "fail", "all"):
+        cfg["research_mode"] = "new"
+    if cfg["appearance"] not in ("dark", "light", "system"):
+        cfg["appearance"] = "dark"
+    return cfg
+
+
+def save(cfg: dict, path: Path | None = None) -> Path:
+    """บันทึก settings.json แบบปลอดภัย (เขียนไฟล์ชั่วคราวก่อนแทนที่)"""
+    target = Path(path) if path else PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    clean = {k: cfg.get(k, v) for k, v in DEFAULTS.items()}
+    clean["tray_sizes"] = normalize_tray_sizes(clean.get("tray_sizes"))
+    payload = json.dumps(clean, indent=2, ensure_ascii=False)
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(payload, encoding="utf-8")
+    tmp.replace(target)
+    return target

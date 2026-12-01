@@ -1,0 +1,15 @@
+{
+  "mode": "browser",
+  "trace_url": "http://10.0.210.9/traceability/trace#1",
+  "days_back": 180,
+  "wbs_filter": [
+    "IEE",
+    "19005419"
+  ],
+  "delay_seconds": 0.5,
+  "timeout_seconds": 30,
+  "login_wait_minutes": 5,
+  "max_retries": 2,
+  "retry_backoff_seconds": 1.5,
+  "headless_search": false
+}

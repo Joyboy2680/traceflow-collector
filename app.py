@@ -1,0 +1,1322 @@
+"""TraceFlow Collector — โปรแกรมดึงและวิเคราะห์ข้อมูล MES Traceability
+
+รัน:  python app.py
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import queue
+import re
+import subprocess
+import sys
+import threading
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox
+
+try:
+    import customtkinter as ctk
+except ImportError:
+    sys.exit(
+        "ยังไม่ได้ติดตั้ง customtkinter\n"
+        "รัน:  pip install -r requirements.txt"
+    )
+
+from core import APP_NAME, APP_VERSION, config, excel_writer, fetcher, txt_reader
+from core.db import Database
+
+PAD = 12
+MODE_NAMES = {"browser": "ค้นจริง (Chrome)", "mock": "ทดสอบ (mock)"}
+FIELD_NAMES = {k: name for k, (name, _label) in fetcher.FIELDS.items()}
+EXPORT_SCOPES = [
+    "ไฟล์ .txt นี้",
+    "ทั้งหมดใน database",
+    "ค้นใน 7 วันล่าสุด",
+    "ค้นใน 30 วันล่าสุด",
+]
+RESEARCH_MODES = {
+    "new": "เฉพาะใหม่ / ไม่พบ / ผิดพลาด",
+    "fail": "รวมตัวที่เคย Fail",
+    "all": "ค้นซ้ำทั้งหมด",
+}
+ALL_PROCESS = "ไม่เจาะ (ทุก PROCESS)"
+
+
+def open_in_os(path: str | Path) -> None:
+    """เปิดไฟล์หรือโฟลเดอร์ข้ามแพลตฟอร์ม (Windows / macOS / Linux)"""
+    target = str(Path(path))
+    system = platform.system()
+    if system == "Windows":
+        os.startfile(target)  # type: ignore[attr-defined]
+    elif system == "Darwin":
+        subprocess.Popen(["open", target])
+    else:
+        subprocess.Popen(["xdg-open", target])
+
+
+class LoginWindow(ctk.CTkToplevel):
+    """หน้าเข้าสู่ระบบ — ตรวจสอบชื่อผู้ใช้/รหัสผ่านกับเว็บจริงโดยไม่บันทึกรหัสผ่านลงเครื่อง"""
+
+    def __init__(self, app: App):
+        super().__init__(app)
+        self.app = app
+        self.result = None
+        self.title(f"เข้าสู่ระบบ — {APP_NAME}")
+        self.geometry("460x580")
+        self.resizable(False, False)
+        self.protocol("WM_DELETE_WINDOW", app._on_close)
+
+        box = ctk.CTkFrame(self, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=36, pady=30)
+
+        ctk.CTkLabel(
+            box,
+            text=f"{APP_NAME}\nv{APP_VERSION}",
+            justify="left",
+            font=ctk.CTkFont(size=26, weight="bold"),
+        ).pack(anchor="w")
+
+        trace_url = (app.site_cfg or fetcher.DEFAULT_CONFIG).get("trace_url", "")
+        ctk.CTkLabel(
+            box,
+            text=f"เข้าสู่ระบบ MES Traceability\n{trace_url}",
+            text_color="#9aa4b2",
+            justify="left",
+        ).pack(anchor="w", pady=(6, 22))
+
+        ctk.CTkLabel(box, text="User ID หรือ Email", anchor="w").pack(fill="x")
+        self.user = ctk.CTkEntry(box, height=40, placeholder_text="username")
+        self.user.pack(fill="x", pady=(4, 14))
+
+        ctk.CTkLabel(box, text="รหัสผ่าน", anchor="w").pack(fill="x")
+        self.pw = ctk.CTkEntry(box, height=40, show="•")
+        self.pw.pack(fill="x", pady=(4, 6))
+
+        self.show_pw = ctk.CTkCheckBox(
+            box,
+            text="แสดงรหัสผ่าน",
+            command=lambda: self.pw.configure(show="" if self.show_pw.get() else "•"),
+        )
+        self.show_pw.pack(anchor="w")
+
+        self.error = ctk.CTkLabel(
+            box, text="", text_color="#e57368", wraplength=380, justify="left", anchor="w"
+        )
+        self.error.pack(fill="x", pady=(12, 4))
+
+        self.btn = ctk.CTkButton(
+            box,
+            text="เข้าสู่ระบบ",
+            height=44,
+            command=self._submit,
+            font=ctk.CTkFont(size=15, weight="bold"),
+        )
+        self.btn.pack(fill="x")
+
+        ctk.CTkButton(
+            box,
+            text="ใช้โหมดทดสอบ (Mock — ไม่ต้องเข้าสู่ระบบ)",
+            fg_color="transparent",
+            text_color="#9aa4b2",
+            hover_color="#2b2f36",
+            command=lambda: self._done(None, None),
+        ).pack(pady=(10, 0))
+
+        ctk.CTkLabel(
+            box,
+            text="รหัสผ่านอยู่ในหน่วยความจำชั่วคราวเท่านั้น ไม่ถูกบันทึกลงเครื่อง",
+            text_color="#6b7380",
+            font=ctk.CTkFont(size=11),
+        ).pack(side="bottom")
+
+        if app.cfg.get("username"):
+            self.user.insert(0, app.cfg["username"])
+        self.bind("<Return>", lambda _e: self._submit())
+        self.after(200, self._focus)
+
+    def _focus(self) -> None:
+        self.lift()
+        self.focus_force()
+        (self.pw if self.user.get() else self.user).focus()
+
+    def _submit(self) -> None:
+        if str(self.btn.cget("state")) == "disabled":
+            return
+        user, pw = self.user.get().strip(), self.pw.get()
+        if not user or not pw:
+            self.error.configure(text="กรอก User ID และรหัสผ่านให้ครบ")
+            return
+        self.btn.configure(state="disabled", text="กำลังตรวจสอบสิทธิ์...")
+        self.error.configure(text="")
+        self.result = None
+        cfg = self.app.site_cfg or fetcher.DEFAULT_CONFIG
+
+        def work():
+            try:
+                fetcher.login(user, pw, cfg)
+                self.result = (True, "")
+            except Exception as exc:
+                self.result = (False, str(exc).splitlines()[0][:200])
+
+        threading.Thread(target=work, daemon=True).start()
+        self._poll(user, pw)
+
+    def _poll(self, user: str, pw: str) -> None:
+        if self.result is None:
+            self.after(200, self._poll, user, pw)
+            return
+        ok, msg = self.result
+        if ok:
+            self._done(user, pw)
+        else:
+            self.btn.configure(state="normal", text="เข้าสู่ระบบ")
+            self.error.configure(text=f"เข้าสู่ระบบไม่สำเร็จ: {msg}")
+            self.pw.focus()
+
+    def _done(self, user: str | None, pw: str | None) -> None:
+        self.app._on_login(user, pw)
+        self.destroy()
+
+
+class SettingsWindow(ctk.CTkToplevel):
+    """หน้าต่างตั้งค่า URL ระบบ MES, WBS, Retry, Timeout และขนาดถาดในแอป"""
+
+    def __init__(self, app: App):
+        super().__init__(app)
+        self.app = app
+        self.title(f"ตั้งค่าระบบ — {APP_NAME}")
+        self.geometry("560x560")
+        self.resizable(False, False)
+        self.transient(app)
+        self.grab_set()
+
+        site = dict(app.site_cfg or fetcher.DEFAULT_CONFIG)
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=24, pady=20)
+        body.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            body,
+            text="ตั้งค่าการเชื่อมต่อและถาดงาน",
+            font=ctk.CTkFont(size=20, weight="bold"),
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 14))
+
+        self.entries: dict[str, ctk.CTkEntry] = {}
+        rows = [
+            ("trace_url", "URL หน้า Traceability", str(site.get("trace_url", ""))),
+            ("wbs_filter", "กรอง WBS (คั่นด้วย , ว่าง=ทั้งหมด)", ", ".join(site.get("wbs_filter") or [])),
+            ("days_back", "ค้นย้อนหลัง (วัน)", str(site.get("days_back", 180))),
+            ("delay_seconds", "หน่วงเวลาระหว่างรายการ (วินาที)", str(site.get("delay_seconds", 0.5))),
+            ("timeout_seconds", "Timeout ต่อคำขอ (วินาที)", str(site.get("timeout_seconds", 30))),
+            ("max_retries", "ลองใหม่อัตโนมัติสูงสุด (ครั้ง)", str(site.get("max_retries", 2))),
+            ("login_wait_minutes", "เวลารอ Login (นาที)", str(site.get("login_wait_minutes", 5))),
+            (
+                "tray_sizes",
+                "ขนาดถาด (เช่น PCB=24, Radome=18)",
+                config.format_tray_sizes_text(app.cfg.get("tray_sizes", config.DEFAULT_TRAY_SIZES)),
+            ),
+        ]
+
+        for idx, (key, label, value) in enumerate(rows, start=1):
+            ctk.CTkLabel(body, text=label, anchor="w").grid(
+                row=idx, column=0, sticky="w", pady=6, padx=(0, 12)
+            )
+            entry = ctk.CTkEntry(body, height=34)
+            entry.insert(0, value)
+            entry.grid(row=idx, column=1, sticky="ew", pady=6)
+            self.entries[key] = entry
+
+        ctk.CTkLabel(
+            body,
+            text="หมายเหตุ: การตั้งค่า URL / WBS / Retry จะบันทึกไว้ใน site_config.json ในโฟลเดอร์ปลายทาง",
+            text_color="#9aa4b2",
+            font=ctk.CTkFont(size=11),
+            wraplength=500,
+            justify="left",
+        ).grid(row=len(rows) + 1, column=0, columnspan=2, sticky="w", pady=(10, 16))
+
+        btns = ctk.CTkFrame(body, fg_color="transparent")
+        btns.grid(row=len(rows) + 2, column=0, columnspan=2, sticky="e")
+        ctk.CTkButton(
+            btns, text="ยกเลิก", width=100, fg_color="transparent", border_width=1, command=self.destroy
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            btns, text="บันทึกการตั้งค่า", width=150, fg_color="#2fa572", hover_color="#268a5f", command=self._save
+        ).pack(side="left")
+
+    def _save(self) -> None:
+        folder = self.app.folder_entry.get().strip()
+        if not folder or not Path(folder).is_dir():
+            messagebox.showwarning(
+                "ยังไม่ได้เลือกโฟลเดอร์",
+                "กรุณาเลือกโฟลเดอร์ปลายทางก่อนบันทึกการตั้งค่าเว็บ",
+                parent=self,
+            )
+            return
+        try:
+            url = self.entries["trace_url"].get().strip()
+            if not url.startswith(("http://", "https://")):
+                raise ValueError("URL ต้องขึ้นต้นด้วย http:// หรือ https://")
+            days_back = max(1, int(self.entries["days_back"].get().strip()))
+            delay_seconds = max(0.0, float(self.entries["delay_seconds"].get().strip()))
+            timeout_seconds = max(5, int(self.entries["timeout_seconds"].get().strip()))
+            max_retries = max(0, int(self.entries["max_retries"].get().strip()))
+            login_wait = max(1, int(self.entries["login_wait_minutes"].get().strip()))
+            wbs_list = [w.strip() for w in self.entries["wbs_filter"].get().split(",") if w.strip()]
+            tray_sizes = config.parse_tray_sizes_text(self.entries["tray_sizes"].get())
+        except ValueError as exc:
+            messagebox.showerror("ค่าไม่ถูกต้อง", f"ตรวจสอบตัวเลขอีกครั้ง:\n{exc}", parent=self)
+            return
+
+        site = dict(self.app.site_cfg or fetcher.DEFAULT_CONFIG)
+        site.update(
+            trace_url=url,
+            wbs_filter=wbs_list,
+            days_back=days_back,
+            delay_seconds=delay_seconds,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            login_wait_minutes=login_wait,
+        )
+        fetcher.save_config(folder, site)
+        self.app.site_cfg = site
+        self.app.cfg["tray_sizes"] = tray_sizes
+        self.app._rebuild_tray_switch()
+        self.app._save_cfg()
+        self.app._show_mode()
+        self.app._log("บันทึกการตั้งค่าใหม่เรียบร้อยแล้ว", level="ok")
+        self.destroy()
+
+
+class PasteWindow(ctk.CTkToplevel):
+    """หน้าต่างวางรายการ Serial โดยตรง (ไม่ต้องสร้างไฟล์ .txt เอง)"""
+
+    def __init__(self, app: App):
+        super().__init__(app)
+        self.app = app
+        self.title(f"วางรายการ Serial — {APP_NAME}")
+        self.geometry("540x440")
+        self.transient(app)
+        self.grab_set()
+
+        box = ctk.CTkFrame(self, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=20, pady=18)
+        ctk.CTkLabel(
+            box, text="วางเลข Serial / Panel / Assembly (บรรทัดละ 1 ตัว)", font=ctk.CTkFont(size=15, weight="bold")
+        ).pack(anchor="w", pady=(0, 8))
+
+        self.text = ctk.CTkTextbox(box, font=ctk.CTkFont(family="Consolas", size=13))
+        self.text.pack(fill="both", expand=True, pady=(0, 12))
+        self.text.focus()
+
+        btns = ctk.CTkFrame(box, fg_color="transparent")
+        btns.pack(fill="x")
+        ctk.CTkButton(
+            btns, text="ยกเลิก", width=100, fg_color="transparent", border_width=1, command=self.destroy
+        ).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(
+            btns, text="ใช้งานรายการนี้", width=150, fg_color="#2fa572", hover_color="#268a5f", command=self._apply
+        ).pack(side="right")
+
+    def _apply(self) -> None:
+        raw = self.text.get("1.0", "end")
+        lines, dupes = txt_reader.parse_text_with_stats(raw)
+        if not lines:
+            messagebox.showwarning("ไม่มีข้อมูล", "กรุณาวางเลขอย่างน้อย 1 บรรทัด", parent=self)
+            return
+        folder = self.app.folder_entry.get().strip()
+        if not folder or not Path(folder).is_dir():
+            messagebox.showwarning("ยังไม่ได้เลือกโฟลเดอร์", "กรุณาเลือกโฟลเดอร์ปลายทางก่อน", parent=self)
+            return
+        now = datetime.now()
+        paste_file = Path(folder) / "Paste" / f"{now:%m-%d-%y}" / f"Paste_{now:%Y%m%d_%H%M%S}.txt"
+        paste_file.parent.mkdir(parents=True, exist_ok=True)
+        paste_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.app.scan_file = None
+        self.app.txt_entry.delete(0, "end")
+        self.app.txt_entry.insert(0, str(paste_file))
+        self.app._save_cfg()
+        if dupes:
+            self.app._log(f"ตัดรายการซ้ำออก {dupes} บรรทัดจากการวางข้อมูล", level="warn")
+        self.app._load_numbers()
+        self.destroy()
+
+
+class App(ctk.CTk):
+    def __init__(self, ask_login: bool = True):
+        self.cfg = config.load()
+        ctk.set_appearance_mode(self.cfg.get("appearance", "dark"))
+        ctk.set_default_color_theme("blue")
+
+        super().__init__()
+        self.title(f"{APP_NAME} v{APP_VERSION}")
+        self.geometry("1220x820")
+
+        self.db: Database | None = None
+        self.numbers: list[str] = []
+        self.pending: list[str] = []
+        self.site_cfg: dict | None = None
+        self.events: queue.Queue = queue.Queue()
+        self.worker: threading.Thread | None = None
+        self.stop_event = threading.Event()
+        self.creds: tuple[str, str] | None = None
+        self.scan_file: Path | None = None
+        self.scanned: list[str] = []
+        self.tray_label_map: dict[str, str] = {}
+
+        self._build()
+        self._restore()
+        self._fit()
+        self.after(100, self._drain)
+        if ask_login:
+            self.withdraw()
+            LoginWindow(self)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _fit(self) -> None:
+        self.update_idletasks()
+        scale = ctk.ScalingTracker.get_window_scaling(self) or 1
+        w = max(int(self.winfo_reqwidth() / scale) + 16, 1080)
+        h = max(int(self.winfo_reqheight() / scale), 740)
+        w = min(w, int(self.winfo_screenwidth() / scale) - 40)
+        self.geometry(f"{w}x{h}")
+        self.minsize(min(w, 1040), 680)
+
+    # ---- หน้าตา UI ---------------------------------------------------
+
+    def _build(self) -> None:
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(4, weight=1)
+
+        # 1) ส่วนหัว
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=PAD * 2, pady=(PAD * 2, 8))
+        head.grid_columnconfigure(0, weight=1)
+
+        title_col = ctk.CTkFrame(head, fg_color="transparent")
+        title_col.grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(
+            title_col,
+            text=f"{APP_NAME}  v{APP_VERSION}",
+            font=ctk.CTkFont(size=24, weight="bold"),
+        ).pack(anchor="w")
+        self.mode_label = ctk.CTkLabel(
+            title_col, text="", font=ctk.CTkFont(size=12), text_color="#9aa4b2"
+        )
+        self.mode_label.pack(anchor="w", pady=(2, 0))
+
+        right_btns = ctk.CTkFrame(head, fg_color="transparent")
+        right_btns.grid(row=0, column=1, sticky="e")
+        ctk.CTkButton(
+            right_btns,
+            text="⚙ ตั้งค่า",
+            width=90,
+            height=32,
+            fg_color="transparent",
+            border_width=1,
+            command=self._open_settings,
+        ).pack(side="left", padx=(0, 6))
+        self.theme_btn = ctk.CTkButton(
+            right_btns,
+            text="☀ สว่าง" if self.cfg.get("appearance") == "dark" else "🌙 มืด",
+            width=84,
+            height=32,
+            fg_color="transparent",
+            border_width=1,
+            command=self._toggle_theme,
+        )
+        self.theme_btn.pack(side="left", padx=(0, 6))
+        self.user_btn = ctk.CTkButton(
+            right_btns,
+            text="ยังไม่ได้เข้าสู่ระบบ",
+            command=self._show_login,
+            height=32,
+            fg_color="transparent",
+            border_width=1,
+        )
+        self.user_btn.pack(side="left")
+
+        # 2) แถบ KPI Dashboard สดในแอป
+        kpi_bar = ctk.CTkFrame(self, fg_color="transparent")
+        kpi_bar.grid(row=1, column=0, sticky="ew", padx=PAD * 2, pady=(0, 8))
+        for col in range(4):
+            kpi_bar.grid_columnconfigure(col, weight=1, uniform="kpi")
+
+        self.kpi_cards: dict[str, tuple[ctk.CTkLabel, ctk.CTkLabel]] = {}
+        kpi_defs = [
+            ("serials", "Serial ในชุด", "0", "พร้อมโหลดไฟล์หรือสแกน", "#3b82f6"),
+            ("fpy", "First Pass Yield", "-", "อัตราผ่านรอบแรก", "#2fa572"),
+            ("fail", "Serial ที่เคย Fail", "0", "ต้องตรวจสอบ / ค้นซ้ำ", "#e57368"),
+            ("alerts", "Tracking ไม่ตรง / ไม่พบ", "0", "ตรวจจับหลุดชุดอัตโนมัติ", "#f59e0b"),
+        ]
+        for idx, (key, title, val, sub, accent) in enumerate(kpi_defs):
+            card = ctk.CTkFrame(kpi_bar, corner_radius=10)
+            card.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 6, 0))
+            ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=12), text_color="#9aa4b2").pack(
+                anchor="w", padx=12, pady=(8, 0)
+            )
+            v_lbl = ctk.CTkLabel(card, text=val, font=ctk.CTkFont(size=22, weight="bold"), text_color=accent)
+            v_lbl.pack(anchor="w", padx=12)
+            s_lbl = ctk.CTkLabel(card, text=sub, font=ctk.CTkFont(size=11), text_color="#8a94a6")
+            s_lbl.pack(anchor="w", padx=12, pady=(0, 8))
+            self.kpi_cards[key] = (v_lbl, s_lbl)
+
+        # 3) กล่องตั้งค่าอินพุตและตัวเลือก
+        box = ctk.CTkFrame(self, corner_radius=12)
+        box.grid(row=2, column=0, sticky="ew", padx=PAD * 2)
+        box.grid_columnconfigure(1, weight=1)
+
+        # แถวไฟล์ .txt + เลือกไฟล์ + วางเลข
+        ctk.CTkLabel(box, text="ไฟล์ .txt", width=130, anchor="w").grid(
+            row=0, column=0, sticky="w", padx=(PAD, 0), pady=(PAD, 0)
+        )
+        self.txt_entry = ctk.CTkEntry(box, placeholder_text="ยังไม่ได้เลือกไฟล์ .txt")
+        self.txt_entry.grid(row=0, column=1, sticky="ew", padx=8, pady=(PAD, 0))
+        txt_btns = ctk.CTkFrame(box, fg_color="transparent")
+        txt_btns.grid(row=0, column=2, padx=(0, PAD), pady=(PAD, 0))
+        ctk.CTkButton(txt_btns, text="เลือกไฟล์", width=92, command=self._browse_txt).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            txt_btns, text="วางเลข", width=74, fg_color="transparent", border_width=1, command=self._open_paste
+        ).pack(side="left")
+
+        # แถวสแกนบาร์โค้ด + Undo + เริ่มชุดใหม่
+        ctk.CTkLabel(box, text="หรือสแกน", width=130, anchor="w").grid(
+            row=1, column=0, sticky="w", padx=(PAD, 0), pady=(6, 0)
+        )
+        self.scan_entry = ctk.CTkEntry(
+            box, placeholder_text="คลิกช่องนี้แล้วยิงบาร์โค้ด (Enter) — เก็บลง <โฟลเดอร์ปลายทาง>/Scan/<วันที่>"
+        )
+        self.scan_entry.grid(row=1, column=1, sticky="ew", padx=8, pady=(6, 0))
+        self.scan_entry.bind("<Return>", self._scan)
+        scan_btns = ctk.CTkFrame(box, fg_color="transparent")
+        scan_btns.grid(row=1, column=2, padx=(0, PAD), pady=(6, 0))
+        ctk.CTkButton(
+            scan_btns, text="Undo ล่าสุด", width=86, fg_color="transparent", border_width=1, command=self._undo_scan
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(scan_btns, text="ชุดใหม่", width=80, command=self._new_scan).pack(side="left")
+
+        # แถวโฟลเดอร์ปลายทาง
+        ctk.CTkLabel(box, text="โฟลเดอร์ปลายทาง", width=130, anchor="w").grid(
+            row=2, column=0, sticky="w", padx=(PAD, 0), pady=(6, 0)
+        )
+        self.folder_entry = ctk.CTkEntry(box, placeholder_text="เลือกโฟลเดอร์สำหรับเก็บ tracking.db และ Excel")
+        self.folder_entry.grid(row=2, column=1, sticky="ew", padx=8, pady=(6, 0))
+        ctk.CTkButton(box, text="เลือกโฟลเดอร์", width=172, command=self._browse_folder).grid(
+            row=2, column=2, padx=(0, PAD), pady=(6, 0)
+        )
+
+        # แถวช่องค้นหา + โหมดค้นซ้ำ
+        row3 = ctk.CTkFrame(box, fg_color="transparent")
+        row3.grid(row=3, column=0, columnspan=3, sticky="ew", padx=PAD, pady=(8, 0))
+        ctk.CTkLabel(row3, text="ใส่เลขลงช่อง", width=130, anchor="w").pack(side="left")
+        self.field_switch = ctk.CTkSegmentedButton(
+            row3, values=list(FIELD_NAMES.values()), command=lambda _v: self._save_cfg()
+        )
+        self.field_switch.pack(side="left", padx=8)
+
+        ctk.CTkLabel(row3, text="โหมดค้นซ้ำ").pack(side="left", padx=(16, 6))
+        self.research_menu = ctk.CTkOptionMenu(
+            row3,
+            values=list(RESEARCH_MODES.values()),
+            width=210,
+            command=self._on_research_mode_change,
+        )
+        self.research_menu.pack(side="left")
+
+        self.headless_var = ctk.BooleanVar(value=bool(self.cfg.get("headless_search", False)))
+        self.headless_chk = ctk.CTkCheckBox(
+            row3,
+            text="ซ่อน Chrome (Headless)",
+            variable=self.headless_var,
+            command=self._on_headless_toggle,
+        )
+        self.headless_chk.pack(side="left", padx=(16, 0))
+
+        # แถวโหมด + ถาด + เจาะดู PROCESS
+        opts = ctk.CTkFrame(box, fg_color="transparent")
+        opts.grid(row=4, column=0, columnspan=3, sticky="w", padx=PAD, pady=(8, PAD))
+        ctk.CTkLabel(opts, text="โหมด", width=130, anchor="w").pack(side="left")
+        self.mode_switch = ctk.CTkSegmentedButton(
+            opts, values=list(MODE_NAMES.values()), command=self._set_mode
+        )
+        self.mode_switch.pack(side="left", padx=8)
+
+        ctk.CTkLabel(opts, text="ถาด").pack(side="left", padx=(16, 0))
+        self.tray_holder = ctk.CTkFrame(opts, fg_color="transparent")
+        self.tray_holder.pack(side="left", padx=8)
+        self.tray_switch: ctk.CTkSegmentedButton | None = None
+        self._rebuild_tray_switch()
+
+        ctk.CTkLabel(opts, text="เจาะดู PROCESS").pack(side="left", padx=(16, 0))
+        self.process_menu = ctk.CTkOptionMenu(
+            opts, values=[ALL_PROCESS], width=210, command=lambda _v: self._save_cfg()
+        )
+        self.process_menu.pack(side="left", padx=8)
+
+        # 4) แถบปุ่มหลัก
+        actions = ctk.CTkFrame(self, fg_color="transparent")
+        actions.grid(row=3, column=0, sticky="ew", padx=PAD * 2, pady=10)
+
+        self.btn_run = ctk.CTkButton(
+            actions,
+            text="▶ เริ่มค้นหา",
+            command=self._start,
+            height=42,
+            width=165,
+            font=ctk.CTkFont(size=15, weight="bold"),
+            fg_color="#2fa572",
+            hover_color="#268a5f",
+        )
+        self.btn_run.pack(side="left", padx=(0, 8))
+
+        self.btn_stop = ctk.CTkButton(
+            actions,
+            text="⏹ หยุด",
+            command=self._stop,
+            height=42,
+            width=92,
+            state="disabled",
+            fg_color="#c0392b",
+            hover_color="#96281b",
+        )
+        self.btn_stop.pack(side="left", padx=(0, 12))
+
+        self.btn_export = ctk.CTkButton(
+            actions,
+            text="ส่งออก Excel",
+            height=42,
+            width=130,
+            command=lambda: self._export(self.export_scope.get()),
+        )
+        self.btn_export.pack(side="left", padx=(0, 4))
+
+        self.export_scope = ctk.CTkOptionMenu(actions, values=EXPORT_SCOPES, height=42, width=175)
+        self.export_scope.pack(side="left", padx=(0, 6))
+
+        ctk.CTkButton(
+            actions,
+            text="ส่งออก CSV",
+            height=42,
+            width=100,
+            fg_color="transparent",
+            border_width=1,
+            command=lambda: self._export_csv(self.export_scope.get()),
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            actions,
+            text="เปิดโฟลเดอร์",
+            command=self._open_folder,
+            height=42,
+            width=110,
+            fg_color="transparent",
+            border_width=1,
+        ).pack(side="right")
+
+        ctk.CTkButton(
+            actions,
+            text="ล้าง database",
+            command=self._clear_data,
+            height=42,
+            width=116,
+            fg_color="transparent",
+            border_width=1,
+            border_color="#c0392b",
+            text_color="#e57368",
+            hover_color="#3a1f1d",
+        ).pack(side="right", padx=8)
+
+        # 5) แผงกลาง: รายการ Serial + บันทึกการทำงาน (แยกสี)
+        mid = ctk.CTkFrame(self, fg_color="transparent")
+        mid.grid(row=4, column=0, sticky="nsew", padx=PAD * 2)
+        mid.grid_columnconfigure(0, weight=2, uniform="m")
+        mid.grid_columnconfigure(1, weight=3, uniform="m")
+        mid.grid_rowconfigure(1, weight=1)
+
+        head_left = ctk.CTkFrame(mid, fg_color="transparent")
+        head_left.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        self.count_label = ctk.CTkLabel(
+            head_left, text="เลขที่อ่านได้", anchor="w", font=ctk.CTkFont(size=14, weight="bold")
+        )
+        self.count_label.pack(side="left")
+        ctk.CTkButton(
+            head_left, text="โหลดใหม่", command=self._load_numbers, width=76, height=26, fg_color="transparent", border_width=1
+        ).pack(side="right")
+
+        head_right = ctk.CTkFrame(mid, fg_color="transparent")
+        head_right.grid(row=0, column=1, sticky="ew", padx=(PAD, 0), pady=(0, 6))
+        ctk.CTkLabel(head_right, text="บันทึกการทำงาน", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
+        ctk.CTkButton(
+            head_right,
+            text="ล้าง Log",
+            width=72,
+            height=26,
+            fg_color="transparent",
+            border_width=1,
+            command=lambda: self.log_box.delete("1.0", "end"),
+        ).pack(side="right")
+
+        self.list_box = ctk.CTkTextbox(
+            mid, corner_radius=10, wrap="none", font=ctk.CTkFont(family="Consolas", size=13)
+        )
+        self.list_box.grid(row=1, column=0, sticky="nsew")
+
+        self.log_box = ctk.CTkTextbox(
+            mid, corner_radius=10, font=ctk.CTkFont(family="Consolas", size=13)
+        )
+        self.log_box.grid(row=1, column=1, sticky="nsew", padx=(PAD, 0))
+        # ตั้งค่าแท็กสีสำหรับ log
+        self.log_box._textbox.tag_config("ok", foreground="#4ade80")
+        self.log_box._textbox.tag_config("warn", foreground="#fbbf24")
+        self.log_box._textbox.tag_config("err", foreground="#f87171")
+
+        # 6) แถบสถานะด้านล่าง
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=5, column=0, sticky="ew", padx=PAD * 2, pady=(10, PAD * 2))
+        foot.grid_columnconfigure(0, weight=1)
+        self.progress = ctk.CTkProgressBar(foot)
+        self.progress.set(0)
+        self.progress.grid(row=0, column=0, sticky="ew", padx=(0, PAD))
+        self.status = ctk.CTkLabel(foot, text="พร้อมใช้งาน", text_color="#9aa4b2")
+        self.status.grid(row=0, column=1, sticky="e")
+
+    # ---- ตัวช่วยจัดการถาด / ธีม / ตั้งค่า -----------------------------
+
+    def _rebuild_tray_switch(self) -> None:
+        sizes = config.normalize_tray_sizes(self.cfg.get("tray_sizes"))
+        self.tray_label_map = {k: f"{k} ({n})" for k, n in sizes.items()}
+        if self.tray_switch is not None:
+            self.tray_switch.destroy()
+        self.tray_switch = ctk.CTkSegmentedButton(
+            self.tray_holder,
+            values=list(self.tray_label_map.values()),
+            command=self._on_tray_change,
+        )
+        self.tray_switch.pack(side="left")
+        selected = self.cfg.get("tray")
+        if selected not in self.tray_label_map:
+            selected = next(iter(self.tray_label_map))
+            self.cfg["tray"] = selected
+        self.tray_switch.set(self.tray_label_map[selected])
+
+    def _on_tray_change(self, _value: str) -> None:
+        self._save_cfg()
+        if self.numbers and self.db:
+            self._render_number_list()
+            self._refresh_kpis()
+
+    def _on_research_mode_change(self, _value: str) -> None:
+        self._save_cfg()
+        if self.numbers and self.db:
+            self._render_number_list()
+
+    def _on_headless_toggle(self) -> None:
+        val = bool(self.headless_var.get())
+        self.cfg["headless_search"] = val
+        config.save(self.cfg)
+        if self.site_cfg and self.folder_entry.get().strip():
+            self.site_cfg["headless_search"] = val
+            fetcher.save_config(self.folder_entry.get().strip(), self.site_cfg)
+
+    def _toggle_theme(self) -> None:
+        new_mode = "light" if self.cfg.get("appearance", "dark") == "dark" else "dark"
+        self.cfg["appearance"] = new_mode
+        ctk.set_appearance_mode(new_mode)
+        self.theme_btn.configure(text="☀ สว่าง" if new_mode == "dark" else "🌙 มืด")
+        config.save(self.cfg)
+
+    def _open_settings(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showwarning("กำลังค้นหาอยู่", "กรุณาหยุดหรือรอให้การค้นหาเสร็จก่อนแก้ไขการตั้งค่า")
+            return
+        SettingsWindow(self)
+
+    def _open_paste(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showwarning("กำลังค้นหาอยู่", "รอให้ค้นหาเสร็จก่อน")
+            return
+        PasteWindow(self)
+
+    def _field(self) -> str:
+        return next(k for k, v in FIELD_NAMES.items() if v == self.field_switch.get())
+
+    def _research_mode(self) -> str:
+        return next((k for k, v in RESEARCH_MODES.items() if v == self.research_menu.get()), "new")
+
+    def _tray(self) -> str:
+        if self.tray_switch is None:
+            return "PCB"
+        cur = self.tray_switch.get()
+        return next((k for k, v in self.tray_label_map.items() if v == cur), next(iter(self.tray_label_map)))
+
+    def _tray_size(self) -> int:
+        sizes = config.normalize_tray_sizes(self.cfg.get("tray_sizes"))
+        return sizes.get(self._tray(), 24)
+
+    def _process(self) -> str | None:
+        p = self.process_menu.get()
+        return None if p == ALL_PROCESS else p
+
+    def _refresh_processes(self) -> None:
+        names = self.db.processes() if self.db else []
+        self.process_menu.configure(values=[ALL_PROCESS, *names])
+        want = self.cfg.get("view_process") or ""
+        self.process_menu.set(want if want in names else ALL_PROCESS)
+
+    def _refresh_kpis(self) -> None:
+        """อัปเดตตัวเลข KPI Dashboard ในหน้าหลัก"""
+        if not self.db:
+            return
+        numbers = self.numbers or None
+        records = self.db.results_for(numbers)
+        history = self.db.history_for(numbers)
+        missing = self.db.missing_details(self.numbers) if self.numbers else []
+        trays = self._build_trays(self.numbers) if self.numbers else {}
+        kpi = excel_writer.compute_kpis(records, history, missing=missing, trays=trays)
+
+        total_in = len(self.numbers) if self.numbers else kpi["serials"]
+        self.kpi_cards["serials"][0].configure(text=f"{kpi['serials']:,}")
+        self.kpi_cards["serials"][1].configure(
+            text=f"จากไฟล์ {total_in:,} ตัว · {kpi['models']} Model" if self.numbers else f"ทั้งฐานข้อมูล · {kpi['models']} Model"
+        )
+        self.kpi_cards["fpy"][0].configure(text=f"{kpi['fpy']:.1%}" if kpi["serials"] else "-")
+        self.kpi_cards["fpy"][1].configure(text=f"ผ่านรอบแรก {kpi['pass_serials']:,} ตัว")
+        self.kpi_cards["fail"][0].configure(text=f"{kpi['fail_serials']:,}")
+        self.kpi_cards["fail"][1].configure(text=f"Fail สะสม {kpi['fail_events']:,} ครั้ง")
+        alert_total = kpi["odd_count"] + kpi["missing_count"]
+        self.kpi_cards["alerts"][0].configure(text=f"{alert_total:,}")
+        self.kpi_cards["alerts"][1].configure(
+            text=f"หลุดชุด {kpi['odd_count']} · ไม่พบ/ผิดพลาด {kpi['missing_count']}"
+        )
+
+    # ---- คืนค่าและบันทึกการตั้งค่า ------------------------------------
+
+    def _restore(self) -> None:
+        if self.cfg["txt_file"]:
+            self.txt_entry.insert(0, self.cfg["txt_file"])
+        self.field_switch.set(FIELD_NAMES.get(self.cfg["search_field"], FIELD_NAMES["serial"]))
+        self.research_menu.set(RESEARCH_MODES.get(self.cfg["research_mode"], RESEARCH_MODES["new"]))
+        if self.cfg["out_folder"] and Path(self.cfg["out_folder"]).is_dir():
+            self.folder_entry.insert(0, self.cfg["out_folder"])
+            self._open_db(self.cfg["out_folder"])
+        else:
+            self._show_mode()
+
+    def _save_cfg(self) -> None:
+        self.cfg.update(
+            txt_file=self.txt_entry.get(),
+            out_folder=self.folder_entry.get(),
+            search_field=self._field(),
+            tray=self._tray(),
+            view_process=self._process() or "",
+            research_mode=self._research_mode(),
+            headless_search=bool(self.headless_var.get()),
+        )
+        config.save(self.cfg)
+
+    # ---- เลือกไฟล์ / โฟลเดอร์ / สแกน --------------------------------
+
+    def _browse_txt(self) -> None:
+        path = filedialog.askopenfilename(
+            title="เลือกไฟล์ .txt",
+            filetypes=[("Text files", "*.txt"), ("ทุกไฟล์", "*.*")],
+        )
+        if path:
+            self.scan_file = None
+            self.txt_entry.delete(0, "end")
+            self.txt_entry.insert(0, path)
+            self._save_cfg()
+            if self.db:
+                self._load_numbers()
+
+    def _new_scan(self) -> None:
+        self.scan_file, self.scanned = None, []
+        self.scan_entry.focus()
+        self._log("เริ่มชุดสแกนใหม่ — ยิงตัวแรกแล้วจะสร้างไฟล์ใหม่ให้")
+
+    def _undo_scan(self) -> None:
+        """ลบตัวที่ยิงบาร์โค้ดล่าสุดออกทั้งในหน่วยความจำและไฟล์ Scan"""
+        if not self.scan_file or not self.scanned:
+            self._log("ไม่มีรายการสแกนล่าสุดให้ยกเลิก", level="warn")
+            return
+        removed = self.scanned.pop()
+        self.scan_file.write_text(
+            ("\n".join(self.scanned) + "\n") if self.scanned else "",
+            encoding="utf-8",
+        )
+        self.numbers = list(self.scanned)
+        self._redraw_scan_list()
+        self._log(f"Undo สแกนล่าสุดออกแล้ว: {removed}", level="warn")
+
+    def _redraw_scan_list(self) -> None:
+        self.list_box.delete("1.0", "end")
+        size = self._tray_size()
+        for idx, val in enumerate(self.scanned, start=1):
+            tray, at = excel_writer.slot(idx - 1, size)
+            self.list_box.insert("end", f"{idx:>3}  T{tray}-{at:02}  สแกน  {val}\n")
+        self.list_box.see("end")
+        n = len(self.scanned)
+        nxt = excel_writer.slot(n, size)
+        self.count_label.configure(text=f"สแกนแล้ว {n} ตัว  ·  ถัดไป TRAY {nxt[0]} ตัวที่ {nxt[1]}")
+
+    def _scan(self, _event=None) -> None:
+        value = self.scan_entry.get().strip()
+        self.scan_entry.delete(0, "end")
+        if not value:
+            return
+        folder = self.folder_entry.get().strip()
+        if not folder or not Path(folder).is_dir():
+            messagebox.showwarning("ยังไม่ได้เลือกโฟลเดอร์", "กรุณาเลือกโฟลเดอร์ปลายทางก่อน (ใช้เก็บไฟล์สแกน)")
+            return
+        if self.scan_file is None:
+            now = datetime.now()
+            self.scan_file = Path(folder) / "Scan" / f"{now:%m-%d-%y}" / f"Scan_{now:%Y%m%d_%H%M%S}.txt"
+            self.scan_file.parent.mkdir(parents=True, exist_ok=True)
+            self.scanned = []
+            self.txt_entry.delete(0, "end")
+            self.txt_entry.insert(0, str(self.scan_file))
+            self._save_cfg()
+            self.list_box.delete("1.0", "end")
+            self._log(f"สร้างไฟล์สแกน: {self.scan_file}", level="ok")
+        if value in self.scanned:
+            self.bell()
+            self._log(
+                f"⚠ ยิงซ้ำ (ไม่บันทึก): {value} — อยู่ลำดับที่ {self.scanned.index(value) + 1}",
+                level="warn",
+            )
+            return
+        with open(self.scan_file, "a", encoding="utf-8") as f:
+            f.write(value + "\n")
+        self.scanned.append(value)
+        self.numbers = list(self.scanned)
+        self._redraw_scan_list()
+
+    def _browse_folder(self) -> None:
+        path = filedialog.askdirectory(title="เลือกโฟลเดอร์ปลายทาง")
+        if path:
+            self.folder_entry.delete(0, "end")
+            self.folder_entry.insert(0, path)
+            self._open_db(path)
+            self._save_cfg()
+
+    def _open_db(self, folder: str) -> None:
+        if self.db:
+            self.db.close()
+        self.db = Database(folder)
+        self.site_cfg, cfg_path = fetcher.load_config(folder)
+        self.headless_var.set(bool(self.site_cfg.get("headless_search", self.cfg.get("headless_search", False))))
+        s = self.db.stats()
+        self._log(f"เปิดฐานข้อมูล: {self.db.path}")
+        self._log(
+            f"ประวัติเดิม: สำเร็จ {s['searched']:,} · ไม่พบ {s['not_found']:,} · ผิดพลาด {s['errors']:,} · "
+            f"{s['trackings']:,} tracking · {s['models']:,} model"
+        )
+        self._log(f"ไฟล์ตั้งค่าเว็บ: {cfg_path}")
+        moved = excel_writer.tidy(folder)
+        if moved:
+            self._log(f"จัดระเบียบไฟล์เก่าเข้าโฟลเดอร์ตามวันแล้ว {moved} ไฟล์", level="ok")
+        self._refresh_processes()
+        self._show_mode()
+        self._refresh_kpis()
+
+    # ---- Login / Mode / Clear ---------------------------------------
+
+    def _show_login(self) -> None:
+        if self.worker and self.worker.is_alive():
+            messagebox.showwarning("กำลังค้นหาอยู่", "รอให้ค้นหาเสร็จหรือกดหยุดก่อนเปลี่ยนผู้ใช้")
+            return
+        self.withdraw()
+        LoginWindow(self)
+
+    def _on_login(self, user: str | None, pw: str | None) -> None:
+        self.creds = (user, pw) if user and pw else None
+        if user:
+            self.cfg["username"] = user
+            config.save(self.cfg)
+            self.user_btn.configure(text=f"👤 {user} · เปลี่ยนผู้ใช้")
+            self._log(f"เข้าสู่ระบบแล้ว: {user}", level="ok")
+        else:
+            self.user_btn.configure(text="โหมดทดสอบ · เข้าสู่ระบบ")
+            if self.site_cfg:
+                self._set_mode(MODE_NAMES["mock"])
+        self.deiconify()
+        self.lift()
+
+    def _set_mode(self, label: str) -> None:
+        if not self.site_cfg:
+            messagebox.showwarning("ยังไม่ได้เลือกโฟลเดอร์", "กรุณาเลือกโฟลเดอร์ปลายทางก่อน")
+            self.mode_switch.set("")
+            return
+        self.site_cfg["mode"] = next(k for k, v in MODE_NAMES.items() if v == label)
+        fetcher.save_config(self.folder_entry.get(), self.site_cfg)
+        self._show_mode()
+
+    def _show_mode(self) -> None:
+        mode = (self.site_cfg or {}).get("mode", "-")
+        if mode in MODE_NAMES:
+            self.mode_switch.set(MODE_NAMES[mode])
+        wbs = ", ".join(map(str, (self.site_cfg or {}).get("wbs_filter") or [])) or "ทั้งหมด"
+        url = (self.site_cfg or {}).get("trace_url", "-")
+        note = "⚠ ข้อมูลจำลอง (Mock)" if mode == "mock" else url
+        self.mode_label.configure(text=f"{MODE_NAMES.get(mode, '-')}  ·  WBS: {wbs}  ·  {note}")
+
+    def _clear_data(self) -> None:
+        folder = self.folder_entry.get().strip()
+        if not self.db or not folder:
+            return
+        if self.worker and self.worker.is_alive():
+            messagebox.showwarning("กำลังค้นหาอยู่", "รอให้ค้นหาเสร็จก่อนค่อยล้างข้อมูล")
+            return
+        choice = messagebox.askyesnocancel(
+            "ล้าง database",
+            "ต้องการสำรองข้อมูล (Backup) เก็บไว้ในโฟลเดอร์ Backups ก่อนลบ tracking.db ไหม?\n\n"
+            "• ใช่ (Yes) = สำรองข้อมูลก่อนแล้วล้าง\n"
+            "• ไม่ (No) = ล้างทันทีโดยไม่สำรอง\n"
+            "• ยกเลิก (Cancel) = ไม่ลบ\n\n"
+            "(ไฟล์ Excel ที่ส่งออกไว้จะไม่ถูกลบ)",
+        )
+        if choice is None:
+            return
+        if choice is True:
+            try:
+                bak = self.db.backup()
+                self._log(f"สำรองฐานข้อมูลไว้ที่: {bak}", level="ok")
+            except Exception as exc:
+                messagebox.showerror("สำรองไม่สำเร็จ", f"ยกเลิกการล้างข้อมูล:\n{exc}")
+                return
+        self.db.close()
+        try:
+            (Path(folder) / "tracking.db").unlink(missing_ok=True)
+        except PermissionError as exc:
+            messagebox.showerror("ลบไม่ได้", f"ปิดโปรแกรมอื่นที่เปิดไฟล์นี้อยู่ก่อน:\n{exc}")
+        self.db = None
+        self._open_db(folder)
+        self.numbers, self.pending = [], []
+        self.list_box.delete("1.0", "end")
+        self.count_label.configure(text="เลขที่อ่านได้")
+        self.progress.set(0)
+        self._log("ล้าง database เรียบร้อยแล้ว (ไฟล์ Excel ที่ส่งออกไว้ยังอยู่ครบ)", level="warn")
+        self.status.configure(text="ล้าง database แล้ว")
+
+    def _open_folder(self) -> None:
+        folder = self.folder_entry.get().strip()
+        if folder and Path(folder).is_dir():
+            open_in_os(folder)
+
+    # ---- ขั้นตอนที่ 1: โหลดรายการเลข --------------------------------
+
+    def _render_number_list(self) -> None:
+        if not self.db or not self.numbers:
+            return
+        mode = self._research_mode()
+        self.pending = self.db.pending_for(self.numbers, mode=mode)
+        pending_set = set(self.pending)
+        statuses = self.db.statuses_for(self.numbers)
+        failed_set = self.db.failed_queries(self.numbers)
+
+        self.list_box.delete("1.0", "end")
+        size = self._tray_size()
+        for i, n in enumerate(self.numbers, start=1):
+            st = (statuses.get(n) or {}).get("status", "pending")
+            if n in failed_set:
+                tag = "Fail*" if n in pending_set else "Fail "
+            elif st == "done":
+                tag = "ซ้ำ* " if n in pending_set else "เดิม "
+            elif st == "not_found":
+                tag = "ไม่พบ"
+            elif st == "error":
+                tag = "พลาด "
+            else:
+                tag = "ใหม่ "
+            tray, at = excel_writer.slot(i - 1, size)
+            self.list_box.insert("end", f"{i:>3}  T{tray}-{at:02}  [{tag}]  {n}\n")
+
+        cached = len(self.numbers) - len(self.pending)
+        self.count_label.configure(
+            text=f"ทั้งหมด {len(self.numbers)}  ·  จะค้น {len(self.pending)}  ·  ใช้ข้อมูลเดิม {cached}"
+        )
+
+    def _load_numbers(self) -> bool:
+        path = self.txt_entry.get().strip()
+        if not path or not Path(path).is_file():
+            messagebox.showwarning("ยังไม่ได้เลือกไฟล์", "กรุณาเลือกไฟล์ .txt หรือกด 'วางเลข' ก่อน")
+            return False
+        if not self.db:
+            messagebox.showwarning("ยังไม่ได้เลือกโฟลเดอร์", "กรุณาเลือกโฟลเดอร์ปลายทางก่อน")
+            return False
+
+        self.numbers, dupes = txt_reader.parse_lines_with_stats(path)
+        if not self.numbers:
+            self._log("ไม่พบเลขในไฟล์ — กรุณาใส่บรรทัดละ 1 ตัว", level="warn")
+            return False
+
+        self.db.register(self.numbers)
+        self._render_number_list()
+        self._refresh_kpis()
+        extra_dup = f" (ตัดซ้ำ {dupes} บรรทัด)" if dupes else ""
+        self._log(
+            f"อ่านไฟล์สำเร็จ: {len(self.numbers)} เลข{extra_dup} · จะค้น {len(self.pending)} · ช่อง {self.field_switch.get()}"
+        )
+        self._save_cfg()
+        return True
+
+    # ---- ขั้นตอนที่ 2: ค้นหา + หยุดฉุกเฉิน ----------------------------
+
+    def _start(self) -> None:
+        if self.worker and self.worker.is_alive():
+            return
+        if not self._load_numbers():
+            return
+        if not self.pending:
+            self._log("ทุกเลขมีข้อมูลครบแล้ว — ส่งออกรายงานจาก database ทันที", level="ok")
+            self._export()
+            return
+
+        self.stop_event.clear()
+        self.field = self._field()
+        self.btn_run.configure(state="disabled", text=f"กำลังค้น 0/{len(self.pending)}")
+        self.btn_stop.configure(state="normal", text="⏹ หยุด")
+        self.status.configure(text=f"ทำไปแล้ว 0 จากทั้งหมด {len(self.pending)} ตัว")
+        self.progress.set(0)
+        self.worker = threading.Thread(target=self._run_search, daemon=True)
+        self.worker.start()
+
+    def _stop(self) -> None:
+        if self.worker and self.worker.is_alive():
+            self.stop_event.set()
+            self.btn_stop.configure(state="disabled", text="กำลังหยุด...")
+            self._log("กำลังหยุดการค้นหา... (ข้อมูลที่ดึงไปแล้วจะถูกบันทึกไว้ครบ)", level="warn")
+
+    def _run_search(self) -> None:
+        total = len(self.pending)
+        log = lambda m, lvl="info": self.events.put(("log", (m, lvl)))
+        site_cfg = dict(self.site_cfg or fetcher.DEFAULT_CONFIG)
+        site_cfg["headless_search"] = bool(self.headless_var.get())
+
+        if site_cfg.get("mode") == "mock":
+            log("⚠ โหมดทดสอบ (Mock) — ข้อมูลจำลองไม่ใช่ข้อมูลจริงจากระบบโรงงาน", "warn")
+        else:
+            mode_txt = "แบบซ่อนหน้าต่าง (Headless)" if site_cfg["headless_search"] else "แบบเปิดหน้าต่าง"
+            log(f"กำลังเปิด Google Chrome {mode_txt}...")
+
+        ok = not_found = failed = rows = 0
+        cancelled = False
+        try:
+            with fetcher.open_session(site_cfg, lambda m: log(m, "info"), self.creds, stop_event=self.stop_event) as search:
+                for i, number in enumerate(self.pending, start=1):
+                    if self.stop_event.is_set():
+                        cancelled = True
+                        break
+                    try:
+                        records, skipped, history = search(number, self.field)
+                        if records:
+                            serials = self.db.save_search_result(number, records, history)
+                            ok += 1
+                            rows += len(records)
+                            trackings = len({r["tracking"] for r in records})
+                            found = f"{len(serials)} serial · " if self.field != "serial" else ""
+                            msg = (
+                                f"[{i}/{total}] {number} -> {found}{trackings} tracking · "
+                                f"{len(records)} process · history {len(history)} ครั้ง"
+                            )
+                            if skipped:
+                                msg += f" (ข้าม WBS: {', '.join(sorted(set(skipped)))})"
+                            log(msg, "ok")
+                        else:
+                            not_found += 1
+                            note = (
+                                f"ข้ามทั้งหมดเพราะ WBS ({', '.join(sorted(set(skipped)))})"
+                                if skipped
+                                else "ไม่พบข้อมูลในระบบในช่วงวันที่ที่กำหนด"
+                            )
+                            self.db.mark(number, "not_found", 0, note)
+                            log(f"[{i}/{total}] {number} -> ไม่พบข้อมูล ({note})", "warn")
+                    except fetcher.Cancelled:
+                        cancelled = True
+                        break
+                    except fetcher.Abort:
+                        raise
+                    except Exception as exc:
+                        failed += 1
+                        self.db.mark(number, "error", 0, str(exc))
+                        log(f"[{i}/{total}] {number} -> ผิดพลาด: {exc}", "err")
+                    self.events.put(("progress", (i, total)))
+        except fetcher.Cancelled:
+            cancelled = True
+        except Exception as exc:
+            log(f"หยุดค้นหาเนื่องจากข้อผิดพลาด: {exc}", "err")
+
+        prefix = "หยุดค้นหากลางคัน" if cancelled else "ค้นหาเสร็จสิ้น"
+        summary = f"{prefix}: สำเร็จ {ok} · ไม่พบ {not_found} · ผิดพลาด {failed} · ได้ {rows} process"
+        self.events.put(("done", (summary, cancelled, ok > 0)))
+
+    # ---- ขั้นตอนที่ 3: ส่งออก Excel / CSV -----------------------------
+
+    def _build_trays(self, numbers: list[str] | None) -> dict[str, tuple[int, int]]:
+        if not numbers or not self.db:
+            return {}
+        by_query = self.db.lookup_map(numbers)
+        size = self._tray_size()
+        trays: dict[str, tuple[int, int]] = {}
+        for i, n in enumerate(numbers):
+            pos = excel_writer.slot(i, size)
+            trays.setdefault(n, pos)
+            for sn in by_query.get(n, [n]):
+                trays.setdefault(sn, pos)
+        return trays
+
+    def _resolve_scope(self, scope: str):
+        if scope == EXPORT_SCOPES[0]:
+            if not self.numbers:
+                messagebox.showinfo(
+                    "ยังไม่ได้โหลดไฟล์",
+                    "กรุณาเลือกไฟล์ .txt หรือกด 'วางเลข' ก่อน",
+                )
+                return None
+            return self.numbers, self.field_switch.get().replace(" ", "")
+        if scope == "ทั้งหมดใน database":
+            return None, "ทั้งหมด"
+        days = int(re.search(r"\d+", scope).group())
+        nums = self.db.numbers_since(days)
+        if not nums:
+            messagebox.showinfo("ไม่มีข้อมูล", f"ไม่มีเลขที่ค้นสำเร็จใน {days} วันล่าสุด")
+            return None
+        return nums, f"ย้อนหลัง{days}วัน"
+
+    def _export_csv(self, scope: str = EXPORT_SCOPES[0]) -> None:
+        if not self.db:
+            messagebox.showwarning("ยังไม่ได้เลือกโฟลเดอร์", "กรุณาเลือกโฟลเดอร์ปลายทางก่อน")
+            return
+        resolved = self._resolve_scope(scope)
+        if resolved is None:
+            return
+        numbers, label = resolved
+        records = self.db.results_for(numbers)
+        if not records:
+            messagebox.showinfo("ไม่มีข้อมูล", "ยังไม่มีผลลัพธ์ให้ส่งออก CSV")
+            return
+        trays = self._build_trays(numbers) if scope == EXPORT_SCOPES[0] else {}
+        path = excel_writer.export_path(self.folder_entry.get(), label, suffix=".csv")
+        excel_writer.write_csv(path, records, trays=trays)
+        self._log(f"ส่งออก CSV แล้ว: {path}", level="ok")
+        if messagebox.askyesno("ส่งออก CSV แล้ว", f"บันทึกที่:\n{path}\n\nเปิดไฟล์เลยไหม?", parent=self):
+            open_in_os(path)
+
+    def _export(self, scope: str = EXPORT_SCOPES[0]) -> None:
+        if not self.db:
+            messagebox.showwarning("ยังไม่ได้เลือกโฟลเดอร์", "กรุณาเลือกโฟลเดอร์ปลายทางก่อน")
+            return
+        resolved = self._resolve_scope(scope)
+        if resolved is None:
+            return
+        numbers, label = resolved
+        records = self.db.results_for(numbers)
+        missing = self.db.missing_details(numbers) if scope == EXPORT_SCOPES[0] and numbers else []
+        if not records and not missing:
+            messagebox.showinfo("ไม่มีข้อมูล", "ยังไม่มีผลลัพธ์ให้ส่งออก — ลองกดเริ่มค้นหาก่อน")
+            return
+
+        in_db = {r["number"] for r in records}
+        by_query = self.db.lookup_map(numbers) if numbers else {}
+        ordered = [sn for n in (numbers or []) for sn in by_query.get(n, [n]) if sn in in_db]
+        sn_list = list(dict.fromkeys([*ordered, *(r["number"] for r in records)]))
+        trays = self._build_trays(numbers) if scope == EXPORT_SCOPES[0] else {}
+        process = self._process()
+
+        path = excel_writer.export_path(self.folder_entry.get(), label)
+        excel_writer.write(
+            path,
+            records,
+            self.db.history_for(numbers),
+            title=f"{scope} · {label}",
+            order=sn_list,
+            trays=trays,
+            process=process,
+            missing=missing,
+        )
+        sn_path = path.with_name(path.stem + "_Serial.txt")
+        sn_path.write_text("\n".join(sn_list), encoding="utf-8")
+        serials = len(sn_list)
+        self._log(f"ส่งออก Excel แล้ว: {path} ({serials} serial · {len(records)} process)", level="ok")
+        self._log(f"ไฟล์ serial คู่กัน: {sn_path}")
+        self.status.configure(text=f"ส่งออก Excel เรียบร้อย: {path.name}")
+
+        note = f"\nเจาะดู PROCESS: {process} (ชีทเดียว ตามลำดับที่สแกน)" if process else ""
+        if missing:
+            note += f"\n⚠ ไม่พบข้อมูล/ผิดพลาด {len(missing)} ตัว (ดูรายละเอียดในชีทสรุป/ชีทไม่พบข้อมูล)"
+        if trays and records:
+            main, odd = excel_writer.odd_tracking(records)
+            if odd:
+                where = sorted((trays.get(sn, (0, 0)), sn, ", ".join(t)) for sn, t in odd.items())
+                self._log(f"⚠ TRACKING ไม่ตรง {len(odd)} ตัว (TRACKING หลัก {main}):", level="warn")
+                for (tray, at), sn, t in where:
+                    self._log(f"    TRAY {tray} ตัวที่ {at}  {sn}  TRACKING {t}", level="warn")
+                note += (
+                    f"\n\n⚠ TRACKING ไม่ตรง {len(odd)} ตัว (หลัก {main}):\n"
+                    + "\n".join(f"TRAY {tray} ตัวที่ {at} · {sn}" for (tray, at), sn, _ in where[:10])
+                    + ("\n... ดูครบในชีทสรุป" if len(odd) > 10 else "")
+                )
+
+        self.deiconify()
+        self.lift()
+        self.focus_force()
+        if messagebox.askyesno(
+            "ส่งออกแล้ว",
+            f"บันทึกที่:\n{path}\n{sn_path.name} (serial อย่างเดียว {serials} ตัว)"
+            f"\n\n{serials} serial · {len(records)} process{note}\n\nเปิดไฟล์ Excel เลยไหม?",
+            parent=self,
+        ):
+            open_in_os(path)
+
+    # ---- Event Queue จาก Worker Thread ------------------------------
+
+    def _drain(self) -> None:
+        while True:
+            try:
+                kind, payload = self.events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "log":
+                msg, lvl = payload
+                self._log(msg, level=lvl)
+            elif kind == "progress":
+                done, total = payload
+                self.progress.set(done / total)
+                self.btn_run.configure(text=f"กำลังค้น {done}/{total}")
+                self.status.configure(
+                    text=f"ทำไปแล้ว {done}/{total} ตัว ({done / total:.0%}) · เหลือ {total - done}"
+                )
+            elif kind == "done":
+                summary, cancelled, has_new = payload
+                self._log(summary, level="warn" if cancelled else "ok")
+                self.status.configure(text=summary)
+                self.btn_run.configure(state="normal", text="▶ เริ่มค้นหา")
+                self.btn_stop.configure(state="disabled", text="⏹ หยุด")
+                self._refresh_processes()
+                self._render_number_list()
+                self._refresh_kpis()
+                if not cancelled or (has_new and messagebox.askyesno("หยุดค้นหาแล้ว", "ต้องการส่งออกข้อมูลที่ดึงมาได้แล้วเป็น Excel เลยไหม?")):
+                    self._export()
+        self.after(100, self._drain)
+
+    def _log(self, message: str, level: str = "info") -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        line = f"[{ts}] {message}\n"
+        if level in ("ok", "warn", "err"):
+            self.log_box._textbox.insert("end", line, level)
+        else:
+            self.log_box.insert("end", line)
+        self.log_box.see("end")
+
+    def _on_close(self) -> None:
+        self.stop_event.set()
+        self._save_cfg()
+        if self.db:
+            self.db.close()
+        self.destroy()
+
+
+if __name__ == "__main__":
+    App().mainloop()

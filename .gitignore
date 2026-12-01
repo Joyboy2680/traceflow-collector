@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Build & Packaging
+build/
+dist/
+
+# Runtime state, browser profile, secrets, and production data (NEVER commit!)
+browser_profile/
+settings.json
+site_config.json
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+Backups/
+Excel/
+Scan/
+Paste/
+out_test/
+result/
+serial/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
