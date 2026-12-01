@@ -7,31 +7,132 @@
     results: null,
     selectedField: "serial",
     resultFilter: "all",
+    resultQuery: "",
     pollTimer: null,
-    cameraStream: null,
-    cameraRaf: null,
     lastCameraCode: "",
     lastCameraAt: 0,
+    lastScannedSerial: "",
+    soundEnabled: localStorage.getItem("tf_sound") !== "off",
+    torchOn: false,
   };
 
-  // ---- Audio + Haptic Feedback ------------------------------------
+  // ---- Audio (Unlocked on User Gesture) + Strong Haptic Feedback ----
   let audioCtx = null;
-  function beep(ok = true) {
+
+  function unlockAudio() {
     try {
-      if (navigator.vibrate) navigator.vibrate(ok ? 35 : [60, 40, 60]);
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
       if (!audioCtx) audioCtx = new Ctx();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = ok ? "sine" : "sawtooth";
-      osc.frequency.value = ok ? 1046 : 240;
-      gain.gain.value = 0.08;
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + (ok ? 0.09 : 0.18));
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      // เล่นเสียงเงียบ 1 sample เพื่อปลดล็อกเสียงบน iOS Safari
+      const buf = audioCtx.createBuffer(1, 1, 22050);
+      const src = audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(audioCtx.destination);
+      src.start(0);
     } catch (_) {}
+  }
+
+  function playTone(freq, startOffset, duration, type = "sine", volume = 0.22) {
+    if (!audioCtx) return;
+    const now = audioCtx.currentTime + startOffset;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  function feedbackScan(kind = "ok") {
+    // สั่นแจ้งเตือน (Android / อุปกรณ์ที่รองรับ Vibration API)
+    try {
+      if (navigator.vibrate) {
+        if (kind === "tray_full") {
+          navigator.vibrate([60, 40, 60, 40, 140]);
+        } else if (kind === "ok") {
+          navigator.vibrate(55);
+        } else {
+          navigator.vibrate([100, 50, 100]);
+        }
+      }
+    } catch (_) {}
+
+    if (!state.soundEnabled) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtx) audioCtx = new Ctx();
+      if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+
+      if (kind === "tray_full") {
+        // เสียงครบถาด (4 โน้ตสดใส)
+        playTone(1046, 0.0, 0.1, "sine", 0.22);
+        playTone(1318, 0.09, 0.1, "sine", 0.22);
+        playTone(1568, 0.18, 0.1, "sine", 0.22);
+        playTone(2093, 0.27, 0.22, "triangle", 0.24);
+      } else if (kind === "ok") {
+        // เสียงบี๊บเครื่องสแกนบาร์โค้ด 2 โทนคมชัด
+        playTone(1480, 0.0, 0.075, "triangle", 0.25);
+        playTone(2093, 0.065, 0.11, "sine", 0.25);
+      } else {
+        // เสียงเตือนซ้ำ / ผิดพลาด 2 จังหวะต่ำ
+        playTone(280, 0.0, 0.11, "sawtooth", 0.18);
+        playTone(190, 0.13, 0.16, "sawtooth", 0.18);
+      }
+    } catch (_) {}
+  }
+
+  function updateSoundUI() {
+    const on = state.soundEnabled;
+    $("soundToggleTop").style.opacity = on ? "1" : "0.45";
+    const camBtn = $("btnCamSound");
+    if (camBtn) {
+      camBtn.textContent = on ? "เสียง: เปิด" : "เสียง: ปิด";
+      camBtn.classList.toggle("on", on);
+    }
+  }
+
+  function toggleSound() {
+    unlockAudio();
+    state.soundEnabled = !state.soundEnabled;
+    localStorage.setItem("tf_sound", state.soundEnabled ? "on" : "off");
+    updateSoundUI();
+    if (state.soundEnabled) feedbackScan("ok");
+    toast(state.soundEnabled ? "เปิดเสียงสแกนแล้ว" : "ปิดเสียงสแกนแล้ว");
+  }
+
+  $("soundToggleTop").addEventListener("click", toggleSound);
+  $("btnCamSound").addEventListener("click", toggleSound);
+
+  // Flash overlay inside camera + banner pulse
+  let flashTimer = null;
+  function showCameraFlash(ok, badgeText, codeText) {
+    const overlay = $("scanFlashOverlay");
+    const camBox = $("cameraBox");
+    if (!overlay) return;
+    $("scanFlashBadge").textContent = badgeText;
+    $("scanFlashCode").textContent = codeText || "";
+    overlay.classList.remove("show-ok", "show-err");
+    void overlay.offsetWidth;
+    overlay.classList.add(ok ? "show-ok" : "show-err");
+    if (!ok) {
+      camBox.classList.remove("shake-err");
+      void camBox.offsetWidth;
+      camBox.classList.add("shake-err");
+    }
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      overlay.classList.remove("show-ok", "show-err");
+    }, ok ? 850 : 1200);
   }
 
   let toastTimer = null;
@@ -61,17 +162,20 @@
   }
 
   // ---- Theme & Service Worker -------------------------------------
+  const MOON_SVG = `<svg class="svg-ico" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`;
+  const SUN_SVG = `<svg class="svg-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>`;
+
   function initTheme() {
     const saved = localStorage.getItem("tf_theme") || "light";
     document.documentElement.setAttribute("data-theme", saved);
-    $("themeToggle").textContent = saved === "dark" ? "☀" : "🌙";
+    $("themeToggle").innerHTML = saved === "dark" ? SUN_SVG : MOON_SVG;
   }
 
   $("themeToggle").addEventListener("click", () => {
     const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", next);
     localStorage.setItem("tf_theme", next);
-    $("themeToggle").textContent = next === "dark" ? "☀" : "🌙";
+    $("themeToggle").innerHTML = next === "dark" ? SUN_SVG : MOON_SVG;
   });
 
   if ("serviceWorker" in navigator) {
@@ -93,6 +197,7 @@
   document.querySelectorAll(".nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
+  $("btnGoToRun").addEventListener("click", () => switchTab("run"));
 
   // ---- Render State Snapshot --------------------------------------
   const BADGE_TH = {
@@ -112,16 +217,28 @@
     chip.textContent = isMock ? "Mock" : snap.auth.logged_in ? snap.auth.username : "Chrome";
     chip.className = `mode-chip ${isMock ? "mock" : "live"}`;
 
-    // Tray Banner
+    // Tray Banner + Tray Fill Meter
+    const sizes = snap.settings.tray_sizes || { PCB: 24, Radome: 18 };
+    const traySize = sizes[snap.settings.tray] || 24;
+    const count = snap.batch.count || 0;
+    const inCurrentTray = count === 0 ? 0 : ((count - 1) % traySize) + 1;
+    const currentTrayNum = count === 0 ? 1 : Math.floor((count - 1) / traySize) + 1;
+    const trayPct = Math.round((inCurrentTray / traySize) * 100);
+
     $("trayNextText").textContent = `TRAY ${snap.batch.next_tray} · ตัวที่ ${snap.batch.next_slot}`;
-    $("batchCountNum").textContent = String(snap.batch.count);
+    $("batchCountNum").textContent = String(count);
+    $("trayMeterText").textContent = `TRAY ${currentTrayNum}: ${inCurrentTray} / ${traySize} ตัว (${snap.settings.tray})`;
+    $("trayMeterPct").textContent = `${trayPct}%`;
+    $("trayMeterFill").style.width = `${trayPct}%`;
+    $("trayQuickCta").classList.toggle("hidden", count === 0);
+    $("trayQuickHint").textContent = `พร้อมค้นหา ${count} รายการในระบบ MES`;
+
     $("batchSourceTag").textContent = snap.batch.source || "ชุดใหม่";
-    $("batchListMeta").textContent = `${snap.batch.count} ตัว`;
-    $("runBatchSummary").textContent = `${snap.batch.count} ตัวในชุด`;
+    $("batchListMeta").textContent = `${count} ตัว`;
+    $("runBatchSummary").textContent = `${count} ตัวในชุด`;
 
     // Tray Switcher
     const trayWrap = $("traySegmented");
-    const sizes = snap.settings.tray_sizes || { PCB: 24, Radome: 18 };
     trayWrap.innerHTML = Object.entries(sizes)
       .map(([name, n]) => {
         const active = name === snap.settings.tray ? "active" : "";
@@ -146,21 +263,22 @@
     // Batch List
     const listEl = $("batchList");
     if (!snap.batch.items.length) {
-      listEl.innerHTML = `<div class="empty-state">ยังไม่มีรายการ — สแกนบาร์โค้ด วางเลข หรืออัปโหลดไฟล์ .txt เพื่อเริ่มต้น</div>`;
+      listEl.innerHTML = `<div class="empty-state">ยังไม่มีรายการ — กด "เปิดกล้องสแกนสด" วางเลข หรืออัปโหลด .txt เพื่อเริ่มต้น</div>`;
     } else {
       listEl.innerHTML = snap.batch.items
         .slice()
         .reverse()
-        .map(
-          (item) => `
-          <div class="serial-row">
+        .map((item) => {
+          const latestCls = item.number === state.lastScannedSerial ? "latest-hit" : "";
+          return `
+          <div class="serial-row ${latestCls}">
             <div class="serial-left">
               <span class="slot-tag">T${item.tray}-${String(item.slot).padStart(2, "0")}</span>
               <span class="serial-code">${escapeHtml(item.number)}</span>
             </div>
             <span class="badge ${item.status}">${BADGE_TH[item.status] || item.status}</span>
-          </div>`
-        )
+          </div>`;
+        })
         .join("");
     }
 
@@ -200,7 +318,7 @@
         .join("");
     if ([...procSel.options].some((o) => o.value === prevProc)) procSel.value = prevProc;
 
-    // Settings Form (only overwrite when not focused)
+    // Settings Form
     const activeEl = document.activeElement;
     if (activeEl?.id !== "loginUser") $("loginUser").value = snap.auth.username || "";
     const authTag = $("authStatusTag");
@@ -240,7 +358,6 @@
     const ds = snap.db_stats || {};
     $("dbStatsTag").textContent = `สำเร็จ ${ds.searched || 0} · ไม่พบ ${ds.not_found || 0} · ${ds.models || 0} Model`;
 
-    // Manage polling
     if (job.running && !state.pollTimer) {
       state.pollTimer = setInterval(pollJob, 900);
     } else if (!job.running && state.pollTimer) {
@@ -261,6 +378,7 @@
     const alerts = (k.odd_count || 0) + (k.missing_count || 0);
     $("kpiAlerts").textContent = alerts.toLocaleString();
     $("kpiAlertDetail").textContent = `หลุดชุด ${k.odd_count || 0} · ไม่พบ ${k.missing_count || 0}`;
+    $("btnQuickRecheckFail").classList.toggle("hidden", !(k.fail_serials > 0 && state.snapshot?.batch?.count > 0));
   }
 
   async function refreshState() {
@@ -280,7 +398,7 @@
   }
 
   // ---- Scan & Batch Actions ---------------------------------------
-  async function submitScan(rawValue) {
+  async function submitScan(rawValue, fromCamera = false) {
     const val = String(rawValue || "").trim();
     if (!val) return;
     try {
@@ -289,27 +407,56 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ value: val }),
       });
-      beep(true);
-      toast(`บันทึก TRAY ${res.tray} ตัวที่ ${res.slot}`, "ok");
+      state.lastScannedSerial = val;
+
+      const sizes = state.snapshot?.settings?.tray_sizes || { PCB: 24, Radome: 18 };
+      const traySize = sizes[state.snapshot?.settings?.tray] || 24;
+      const trayFull = res.slot === traySize;
+
+      feedbackScan(trayFull ? "tray_full" : "ok");
+      const banner = $("trayBanner");
+      banner.classList.remove("pulse-ok");
+      void banner.offsetWidth;
+      banner.classList.add("pulse-ok");
+
+      if (fromCamera) {
+        showCameraFlash(
+          true,
+          trayFull ? `ครบถาด TRAY ${res.tray} แล้ว! (${res.slot}/${traySize})` : `บันทึก TRAY ${res.tray} · ตัวที่ ${res.slot}`,
+          val
+        );
+      }
+      toast(
+        trayFull ? `ครบถาด TRAY ${res.tray} (${traySize} ตัว) แล้ว!` : `บันทึก TRAY ${res.tray} ตัวที่ ${res.slot}`,
+        "ok"
+      );
       $("scanInput").value = "";
       await refreshState();
     } catch (err) {
-      beep(false);
+      feedbackScan("err");
+      if (fromCamera) {
+        showCameraFlash(false, err.message, val);
+      }
       toast(err.message, "err");
     }
   }
 
-  $("btnScanAdd").addEventListener("click", () => submitScan($("scanInput").value));
+  $("btnScanAdd").addEventListener("click", () => {
+    unlockAudio();
+    submitScan($("scanInput").value, false);
+  });
   $("scanInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      submitScan($("scanInput").value);
+      unlockAudio();
+      submitScan($("scanInput").value, false);
     }
   });
 
   $("btnUndo").addEventListener("click", async () => {
     try {
       const res = await api("/api/batch/undo", { method: "POST" });
+      state.lastScannedSerial = "";
       toast(`ลบ ${res.removed} ออกแล้ว`, "ok");
       await refreshState();
     } catch (err) {
@@ -320,6 +467,7 @@
   $("btnBatchClear").addEventListener("click", async () => {
     if (!confirm("เริ่มชุดรายการใหม่ใช่ไหม? (ข้อมูลเก่าในฐานข้อมูลยังไม่หาย)")) return;
     await api("/api/batch/clear", { method: "POST" });
+    state.lastScannedSerial = "";
     toast("เริ่มชุดใหม่แล้ว");
     await refreshState();
   });
@@ -365,12 +513,18 @@
     }
   });
 
-  // ---- Universal Camera Scanner (Android Chrome + iPhone Safari + Photo Capture) ----
+  // ---- Pro Camera Scanner (Android Chrome + iPhone Safari + Torch + Beep + Vibrate) ----
   let html5Scanner = null;
   let cameraOpen = false;
+  const CAM_BTN_OPEN_HTML = `<svg class="svg-ico" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg><span>เปิดกล้องสแกนสด</span>`;
+  const CAM_BTN_CLOSE_HTML = `<svg class="svg-ico" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span>ปิดกล้อง</span>`;
 
   async function stopCamera() {
     cameraOpen = false;
+    state.torchOn = false;
+    $("btnCamTorch").classList.add("hidden");
+    $("btnCamTorch").classList.remove("on");
+    $("scanLaserWrap").classList.add("hidden");
     if (html5Scanner) {
       try {
         if (html5Scanner.isScanning) {
@@ -381,12 +535,29 @@
       html5Scanner = null;
     }
     $("cameraBox").classList.remove("open");
-    $("btnCamera").textContent = "📷 กล้องสด";
+    $("btnCamera").classList.remove("active");
+    $("btnCamera").innerHTML = CAM_BTN_OPEN_HTML;
   }
 
   $("btnCameraClose").addEventListener("click", () => stopCamera());
 
+  $("btnCamTorch").addEventListener("click", async () => {
+    if (!html5Scanner || !cameraOpen) return;
+    try {
+      state.torchOn = !state.torchOn;
+      await html5Scanner.applyVideoConstraints({
+        advanced: [{ torch: state.torchOn }],
+      });
+      $("btnCamTorch").classList.toggle("on", state.torchOn);
+      $("btnCamTorch").textContent = state.torchOn ? "ไฟฉาย: เปิด" : "ไฟฉาย";
+    } catch (_) {
+      state.torchOn = false;
+      toast("เครื่องนี้ไม่รองรับการเปิดไฟฉายผ่านเบราว์เซอร์", "err");
+    }
+  });
+
   $("btnCamera").addEventListener("click", async () => {
+    unlockAudio(); // ปลดล็อกเสียงบี๊บทันทีในจังหวะแตะปุ่ม!
     if (cameraOpen) {
       await stopCamera();
       return;
@@ -398,12 +569,13 @@
       location.hostname === "127.0.0.1";
 
     if (!isSecure || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      $("camStatusText").textContent = "ต้องการ HTTPS";
       $("cameraHint").innerHTML =
         "<strong>เปิดกล้องสดไม่ได้เพราะเชื่อมผ่าน HTTP ธรรมดา</strong><br/>" +
-        "• วิธีที่ 1 (ใช้ได้ทันที): กดปุ่ม <strong>📸 ถ่ายรูปสแกน</strong> ด้านบนแทน<br/>" +
-        "• วิธีที่ 2 (สแกนสดต่อเนื่อง): บน PC ให้รัน <code>python web_server.py --https</code> แล้วเปิดลิงก์ <code>https://...</code> บนมือถือ";
+        "• ใช้ปุ่ม <strong>ถ่ายรูปสแกน</strong> ด้านบนได้ทันที<br/>" +
+        "• หรือรันบน PC ด้วย <code>python web_server.py --https</code> แล้วเปิดลิงก์ <code>https://...</code>";
       $("cameraBox").classList.add("open");
-      toast("ต้องใช้ HTTPS สำหรับกล้องสด หรือใช้ปุ่ม 'ถ่ายรูปสแกน' แทนได้ทันที", "err");
+      toast("ต้องเปิดผ่าน HTTPS สำหรับกล้องสด (หรือกด 'ถ่ายรูปสแกน' แทนได้)", "err");
       return;
     }
 
@@ -414,8 +586,10 @@
 
     try {
       $("cameraBox").classList.add("open");
-      $("cameraHint").textContent = "กำลังเปิดกล้องหลัง... กรุณากดอนุญาต (Allow) หากเบราว์เซอร์ถาม";
-      $("btnCamera").textContent = "⏹ ปิดกล้อง";
+      $("camStatusText").textContent = "กำลังเปิดกล้อง...";
+      $("cameraHint").textContent = "กรุณากดอนุญาต (Allow) เพื่อเปิดกล้องหลังสำหรับสแกนบาร์โค้ด";
+      $("btnCamera").classList.add("active");
+      $("btnCamera").innerHTML = CAM_BTN_CLOSE_HTML;
       cameraOpen = true;
 
       html5Scanner = new window.Html5Qrcode("qrReader", { verbose: false });
@@ -435,33 +609,46 @@
       await html5Scanner.start(
         { facingMode: "environment" },
         {
-          fps: 10,
-          qrbox: { width: 260, height: 140 },
+          fps: 12,
+          qrbox: { width: 265, height: 135 },
           aspectRatio: 1.333,
           formatsToSupport: formats,
         },
         async (decodedText) => {
           const val = String(decodedText || "").trim();
           const now = Date.now();
-          if (val && (val !== state.lastCameraCode || now - state.lastCameraAt > 2200)) {
+          if (val && (val !== state.lastCameraCode || now - state.lastCameraAt > 2000)) {
             state.lastCameraCode = val;
             state.lastCameraAt = now;
-            await submitScan(val);
+            await submitScan(val, true);
           }
         },
         () => {}
       );
-      $("cameraHint").textContent = "เล็งบาร์โค้ด / QR / DataMatrix ในกรอบ — ระบบจะบันทึกอัตโนมัติ";
+
+      $("camStatusText").textContent = "พร้อมสแกน";
+      $("scanLaserWrap").classList.remove("hidden");
+      $("cameraHint").textContent = "เล็งบาร์โค้ด / QR / DataMatrix ในกรอบ — สแกนติดจะมีเสียงบี๊บ + จอสั่น + แถบเขียวทันที";
+
+      // เช็คว่ากล้องรองรับไฟฉายหรือไม่
+      try {
+        const caps = html5Scanner.getRunningTrackCameraCapabilities?.();
+        if (caps && caps.torchFeature && caps.torchFeature().isSupported()) {
+          $("btnCamTorch").classList.remove("hidden");
+        }
+      } catch (_) {}
     } catch (err) {
       await stopCamera();
-      $("cameraHint").textContent = `เปิดกล้องไม่สำเร็จ: ${err?.message || err} (ลองใช้ปุ่ม 📸 ถ่ายรูปสแกน แทนได้)`;
+      $("camStatusText").textContent = "เปิดกล้องไม่สำเร็จ";
+      $("cameraHint").textContent = `เปิดกล้องไม่สำเร็จ: ${err?.message || err} (ลองใช้ปุ่ม 'ถ่ายรูปสแกน' แทนได้)`;
       $("cameraBox").classList.add("open");
       toast("เปิดกล้องสดไม่ได้ — ลองใช้ปุ่ม 'ถ่ายรูปสแกน' แทน", "err");
     }
   });
 
-  // ถ่ายรูปสแกนด้วยกล้องระบบ (ทำงานได้ทั้ง Android และ iPhone แม้เปิดผ่าน HTTP ธรรมดา!)
+  // ถ่ายรูปสแกนด้วยกล้องระบบ (ทำงานได้ทั้ง Android/iPhone แม้ผ่าน HTTP)
   $("photoScanInput").addEventListener("change", async (e) => {
+    unlockAudio();
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
@@ -497,13 +684,13 @@
         }
       }
       if (!decoded) {
-        beep(false);
+        feedbackScan("err");
         toast("อ่านบาร์โค้ดจากรูปไม่เจอ — ลองถ่ายใกล้ขึ้นและให้โฟกัสชัด", "err");
         return;
       }
-      await submitScan(decoded);
-    } catch (err) {
-      beep(false);
+      await submitScan(decoded, false);
+    } catch (_) {
+      feedbackScan("err");
       toast("อ่านบาร์โค้ดจากรูปไม่เจอ — ลองถ่ายให้ชัดและแสงพอ", "err");
     }
   });
@@ -517,23 +704,27 @@
     });
   });
 
-  $("btnStartSearch").addEventListener("click", async () => {
+  async function triggerSearch(overrideMode = null) {
     try {
       const res = await api("/api/search/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           field: state.selectedField,
-          research_mode: $("researchModeSelect").value,
+          research_mode: overrideMode || $("researchModeSelect").value,
           headless_search: $("headlessToggle").checked,
         }),
       });
       toast(res.started ? `เริ่มค้นหา ${res.pending} รายการ` : res.message, "ok");
       await refreshState();
+      if (overrideMode) switchTab("run");
     } catch (err) {
       toast(err.message, "err");
     }
-  });
+  }
+
+  $("btnStartSearch").addEventListener("click", () => triggerSearch(null));
+  $("btnQuickRecheckFail").addEventListener("click", () => triggerSearch("fail"));
 
   $("btnStopSearch").addEventListener("click", async () => {
     try {
@@ -562,9 +753,11 @@
     const data = state.results;
     const wrap = $("resultsList");
     if (!data) return;
+    const q = state.resultQuery.trim().toLowerCase();
 
     if (state.resultFilter === "missing") {
-      const items = data.missing || [];
+      let items = data.missing || [];
+      if (q) items = items.filter((m) => String(m.number).toLowerCase().includes(q));
       $("resultsCountTag").textContent = `${items.length} รายการ`;
       if (!items.length) {
         wrap.innerHTML = `<div class="empty-state">ไม่มีรายการที่ไม่พบข้อมูลหรือผิดพลาด</div>`;
@@ -591,6 +784,14 @@
     let items = data.serials || [];
     if (state.resultFilter === "fail") items = items.filter((s) => s.ever_failed);
     if (state.resultFilter === "odd") items = items.filter((s) => s.is_odd);
+    if (q) {
+      items = items.filter(
+        (s) =>
+          String(s.serial).toLowerCase().includes(q) ||
+          String(s.model).toLowerCase().includes(q) ||
+          String(s.tracking).toLowerCase().includes(q)
+      );
+    }
     $("resultsCountTag").textContent = `${items.length} รายการ · แตะเพื่อดู History`;
 
     if (!items.length) {
@@ -604,7 +805,7 @@
           : s.ever_failed
           ? `<span class="badge warn">เคย Fail → Pass</span>`
           : `<span class="badge pass">Pass</span>`;
-        const oddTag = s.is_odd ? `<span class="badge fail">TRACKING ไม่ตรง</span>` : "";
+        const oddTag = s.is_odd ? `<span class="badge fail">หลุดชุด</span>` : "";
         return `
           <div class="result-card" data-sn="${escapeHtml(s.serial)}">
             <div class="result-card-top">
@@ -660,6 +861,11 @@
   $("btnCloseHistory").addEventListener("click", () => $("historySheet").classList.remove("open"));
   $("historySheet").addEventListener("click", (e) => {
     if (e.target === $("historySheet")) $("historySheet").classList.remove("open");
+  });
+
+  $("resultSearchInput").addEventListener("input", (e) => {
+    state.resultQuery = e.target.value || "";
+    renderResultsList();
   });
 
   document.querySelectorAll("#resultFilterSeg button").forEach((b) => {
@@ -768,5 +974,6 @@
 
   // Boot
   initTheme();
+  updateSoundUI();
   refreshState();
 })();

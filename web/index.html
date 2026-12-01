@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0F294A" />
+  <meta name="theme-color" content="#0F2B4C" />
   <meta name="description" content="TraceFlow Collector Mobile — สแกนบาร์โค้ด ค้นหา MES Traceability และดาวน์โหลดรายงาน Excel จากมือถือ" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -28,7 +28,12 @@
       </div>
       <div class="topbar-actions">
         <span id="modeChip" class="mode-chip">...</span>
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="สลับโหมดสี">🌙</button>
+        <button id="soundToggleTop" class="icon-btn" type="button" aria-label="เปิด/ปิดเสียงสแกน" title="เสียงสแกน">
+          <svg class="svg-ico" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </button>
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="สลับโหมดสี" title="สลับโหมดสว่าง/มืด">
+          <svg class="svg-ico" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
       </div>
     </header>
 
@@ -36,14 +41,32 @@
     <main class="content">
       <!-- TAB 1: SCAN & INPUT -->
       <section id="tab-scan" class="tab-panel active" aria-label="สแกนและนำเข้า Serial">
-        <div class="tray-banner">
-          <div>
-            <div class="tray-next-label">ตำแหน่งถัดไปในถาด</div>
-            <div id="trayNextText" class="tray-next-value">TRAY 1 · ตัวที่ 1</div>
+        <div id="trayBanner" class="tray-banner">
+          <div class="tray-banner-top">
+            <div>
+              <div class="tray-next-label">ตำแหน่งถัดไปในถาด</div>
+              <div id="trayNextText" class="tray-next-value">TRAY 1 · ตัวที่ 1</div>
+            </div>
+            <div class="tray-count">
+              <strong id="batchCountNum">0</strong>
+              <span>รายการ</span>
+            </div>
           </div>
-          <div class="tray-count">
-            <strong id="batchCountNum">0</strong>
-            <span>รายการในชุด</span>
+          <div class="tray-meter-wrap">
+            <div class="tray-meter-labels">
+              <span id="trayMeterText">ถาดปัจจุบัน: 0 / 24 ตัว</span>
+              <span id="trayMeterPct">0%</span>
+            </div>
+            <div class="tray-meter-track">
+              <div id="trayMeterFill" class="tray-meter-fill"></div>
+            </div>
+          </div>
+          <div id="trayQuickCta" class="tray-quick-cta hidden">
+            <span id="trayQuickHint" style="font-size:12px;opacity:.9;">พร้อมส่งค้นหาในระบบ MES</span>
+            <button id="btnGoToRun" class="tray-quick-btn" type="button">
+              <span>ไปค้นหา</span>
+              <svg class="svg-ico" style="width:15px;height:15px" viewBox="0 0 24 24"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+            </button>
           </div>
         </div>
 
@@ -61,28 +84,64 @@
             </div>
           </div>
 
-          <div class="btn-grid-3">
-            <button id="btnCamera" class="btn btn-outline btn-sm" type="button">📷 กล้องสด</button>
-            <label class="btn btn-outline btn-sm" for="photoScanInput">📸 ถ่ายรูปสแกน</label>
-            <button id="btnUndo" class="btn btn-outline btn-sm" type="button">↩ Undo</button>
+          <div class="btn-grid-2" style="margin-bottom: 8px;">
+            <button id="btnCamera" class="btn btn-camera-cta" type="button">
+              <svg class="svg-ico" viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              <span>เปิดกล้องสแกนสด</span>
+            </button>
+            <label class="btn btn-outline" for="photoScanInput">
+              <svg class="svg-ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              <span>ถ่ายรูปสแกน</span>
+            </label>
           </div>
           <input id="photoScanInput" type="file" accept="image/*" capture="environment" class="hidden" />
 
+          <!-- Pro Camera Scanner HUD -->
           <div id="cameraBox" class="camera-box">
-            <div id="qrReader" class="camera-viewport"></div>
-            <div id="cameraHint" class="camera-hint">เล็งบาร์โค้ดหรือ QR ให้อยู่ในกรอบ</div>
-            <button id="btnCameraClose" class="btn btn-outline btn-sm" type="button">ปิดกล้อง</button>
+            <div class="camera-hud-top">
+              <span class="cam-status-pill">
+                <span class="cam-live-dot"></span>
+                <span id="camStatusText">กำลังสแกน...</span>
+              </span>
+              <div class="cam-hud-btns">
+                <button id="btnCamTorch" class="cam-ctrl-btn hidden" type="button">ไฟฉาย</button>
+                <button id="btnCamSound" class="cam-ctrl-btn on" type="button">เสียง: เปิด</button>
+                <button id="btnCameraClose" class="cam-ctrl-btn" type="button">ปิด</button>
+              </div>
+            </div>
+            <div class="camera-stage">
+              <div id="qrReader" class="camera-viewport"></div>
+              <div id="scanLaserWrap" class="scan-laser-wrap hidden">
+                <div class="scan-frame">
+                  <div class="scan-laser"></div>
+                </div>
+              </div>
+              <div id="scanFlashOverlay" class="scan-flash-overlay">
+                <span id="scanFlashBadge" class="scan-flash-badge">สแกนติดแล้ว!</span>
+                <span id="scanFlashCode" class="scan-flash-code"></span>
+              </div>
+            </div>
+            <div id="cameraHint" class="camera-hint">เล็งบาร์โค้ด / QR / DataMatrix ให้อยู่ในกรอบ — สแกนติดจะมีเสียงบี๊บและสั่นแจ้งเตือน</div>
           </div>
 
           <div class="field-group" style="margin-top: 12px;">
-            <label class="field-label" for="traySegmented">เลือกชนิดถาด</label>
+            <label class="field-label" for="traySegmented">ชนิดถาด</label>
             <div id="traySegmented" class="segmented"></div>
           </div>
 
-          <div class="btn-grid-3" style="margin-top: 10px;">
-            <button id="btnOpenPaste" class="btn btn-outline btn-sm" type="button">วางเลข</button>
-            <label class="btn btn-outline btn-sm" for="fileUploadInput">อัปโหลด .txt</label>
-            <button id="btnBatchClear" class="btn btn-outline-danger btn-sm" type="button">ชุดใหม่</button>
+          <div class="btn-grid-2" style="margin-top: 8px;">
+            <button id="btnUndo" class="btn btn-outline btn-sm" type="button">
+              <svg class="svg-ico" viewBox="0 0 24 24"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+              <span>Undo ล่าสุด</span>
+            </button>
+            <button id="btnBatchClear" class="btn btn-outline-danger btn-sm" type="button">
+              <svg class="svg-ico" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+              <span>เริ่มชุดใหม่</span>
+            </button>
+          </div>
+          <div class="btn-grid-2" style="margin-top: 8px;">
+            <button id="btnOpenPaste" class="btn btn-outline btn-sm" type="button">วางรายการเลข</button>
+            <label class="btn btn-outline btn-sm" for="fileUploadInput">อัปโหลดไฟล์ .txt</label>
           </div>
           <input id="fileUploadInput" type="file" accept=".txt,text/plain" class="hidden" />
         </div>
@@ -93,7 +152,7 @@
             <span id="batchListMeta" class="card-sub">0 ตัว</span>
           </div>
           <div id="batchList" class="list-wrap">
-            <div class="empty-state">ยังไม่มีรายการ — สแกนบาร์โค้ด วางเลข หรืออัปโหลดไฟล์ .txt เพื่อเริ่มต้น</div>
+            <div class="empty-state">ยังไม่มีรายการ — กด "เปิดกล้องสแกนสด" วางเลข หรืออัปโหลด .txt เพื่อเริ่มต้น</div>
           </div>
         </div>
       </section>
@@ -130,8 +189,14 @@
           </label>
 
           <div class="btn-grid-2" style="margin-top: 10px;">
-            <button id="btnStartSearch" class="btn btn-success" type="button">▶ เริ่มค้นหา</button>
-            <button id="btnStopSearch" class="btn btn-danger" type="button" disabled>⏹ หยุดค้นหา</button>
+            <button id="btnStartSearch" class="btn btn-success" type="button">
+              <svg class="svg-ico" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span>เริ่มค้นหา</span>
+            </button>
+            <button id="btnStopSearch" class="btn btn-danger" type="button" disabled>
+              <svg class="svg-ico" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+              <span>หยุดค้นหา</span>
+            </button>
           </div>
         </div>
 
@@ -185,6 +250,10 @@
           </div>
         </div>
 
+        <button id="btnQuickRecheckFail" class="btn btn-outline-danger btn-block hidden" type="button">
+          ค้นซ้ำเฉพาะตัวที่เคย Fail ทันที
+        </button>
+
         <div class="card">
           <div class="card-head">
             <h2 class="card-title">ส่งออกรายงานลงมือถือ</h2>
@@ -212,6 +281,9 @@
           <div class="card-head">
             <h2 class="card-title">ตรวจสอบราย Serial</h2>
             <span id="resultsCountTag" class="card-sub">แตะเพื่อดู History</span>
+          </div>
+          <div class="field-group" style="margin-bottom: 10px;">
+            <input id="resultSearchInput" class="input mono" type="search" placeholder="ค้นหา Serial / Model / Tracking..." />
           </div>
           <div id="resultFilterSeg" class="segmented" style="margin-bottom: 10px;">
             <button type="button" data-filter="all" class="active">ทั้งหมด</button>
@@ -242,7 +314,7 @@
           </div>
           <div class="btn-grid-2">
             <button id="btnLoginMes" class="btn btn-primary" type="button">เข้าสู่ระบบจริง</button>
-            <button id="btnUseMock" class="btn btn-outline" type="button">ใช้โหมดทดสอบ (Mock)</button>
+            <button id="btnUseMock" class="btn btn-outline" type="button">โหมดทดสอบ (Mock)</button>
           </div>
         </div>
 
@@ -297,21 +369,25 @@
       </section>
     </main>
 
-    <!-- Bottom Tab Navigation -->
+    <!-- Bottom Tab Navigation (Clean SVG Icons) -->
     <nav class="bottom-nav" aria-label="เมนูหลัก">
       <div class="bottom-nav-inner">
         <button class="nav-btn active" type="button" data-tab="scan">
-          <span class="nav-ico">▦</span><span>สแกน</span>
+          <svg class="svg-ico" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><line x1="7" y1="12" x2="17" y2="12"/></svg>
+          <span>สแกน</span>
         </button>
         <button class="nav-btn" type="button" data-tab="run">
-          <span class="nav-ico">▶</span><span>ค้นหา</span>
+          <svg class="svg-ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+          <span>ค้นหา</span>
           <span id="runningDot" class="nav-dot"></span>
         </button>
         <button class="nav-btn" type="button" data-tab="report">
-          <span class="nav-ico">▤</span><span>ผลลัพธ์</span>
+          <svg class="svg-ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+          <span>ผลลัพธ์</span>
         </button>
         <button class="nav-btn" type="button" data-tab="settings">
-          <span class="nav-ico">⚙</span><span>ตั้งค่า</span>
+          <svg class="svg-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>ตั้งค่า</span>
         </button>
       </div>
     </nav>
