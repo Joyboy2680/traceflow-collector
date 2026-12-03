@@ -91,6 +91,13 @@ class Database:
         self.conn.row_factory = sqlite3.Row
         with self._lock:
             self.conn.execute("PRAGMA busy_timeout = 30000")
+            try:
+                self.conn.execute("PRAGMA journal_mode = WAL")
+                self.conn.execute("PRAGMA synchronous = NORMAL")
+                self.conn.execute("PRAGMA temp_store = MEMORY")
+                self.conn.execute("PRAGMA cache_size = -16000")
+            except sqlite3.OperationalError:
+                pass
             self.conn.executescript(SCHEMA)
             try:  # รองรับไฟล์ tracking.db เก่าที่ยังไม่มีคอลัมน์ symptom
                 self.conn.execute("ALTER TABLE history ADD COLUMN symptom TEXT")

@@ -15,12 +15,14 @@ import ipaddress
 import socket
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -236,6 +238,23 @@ class ServerState:
             "last_files": [],
         }
 
+        # แคชในหน่วยความจำเพื่อป้องกันเซิร์ฟเวอร์กระตุกระหว่าง Poll / สแกนเร็ว
+        self._lan_ip: str = detect_lan_ip()
+        self._cache_version: int = 0
+        self._cached_db_snapshot: tuple[
+            int, list[dict[str, Any]], list[str], dict[str, Any], dict[str, Any]
+        ] | None = None
+        self._auto_files_cache: tuple[float, list[dict[str, Any]]] | None = None
+
+    def invalidate_cache(self) -> None:
+        with self.lock:
+            self._cache_version += 1
+            self._cached_db_snapshot = None
+
+    def invalidate_auto_files(self) -> None:
+        with self.lock:
+            self._auto_files_cache = None
+
     def close(self) -> None:
         self.stop_event.set()
         self.auto_flags.request_emergency()
@@ -321,7 +340,25 @@ class ServerState:
         data["batch_count"] = len(nums)
         return data
 
+    def _get_cached_db_parts(
+        self,
+    ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any], dict[str, Any]]:
+        with self.lock:
+            ver = self._cache_version
+            cached = self._cached_db_snapshot
+            if cached is not None and cached[0] == ver:
+                return cached[1], cached[2], cached[3], cached[4]
+        items = self.batch_items()
+        procs = self.db.processes()
+        stats = self.db.stats()
+        kpis = self.kpis()
+        with self.lock:
+            if self._cache_version == ver:
+                self._cached_db_snapshot = (ver, items, procs, stats, kpis)
+        return items, procs, stats, kpis
+
     def snapshot(self) -> dict[str, Any]:
+        items, procs, stats, kpis = self._get_cached_db_parts()
         with self.lock:
             n = len(self.batch_numbers)
             size = self.tray_size()
@@ -329,7 +366,7 @@ class ServerState:
             job_copy = dict(self.job)
             job_copy["logs"] = list(self.job["logs"][-80:])
             return {
-                "app": {"name": APP_NAME, "version": APP_VERSION, "lan_ip": detect_lan_ip()},
+                "app": {"name": APP_NAME, "version": APP_VERSION, "lan_ip": self._lan_ip},
                 "auth": {
                     "logged_in": self.logged_in_user is not None,
                     "username": self.logged_in_user or self.cfg.get("username") or "",
@@ -347,11 +384,11 @@ class ServerState:
                     "count": n,
                     "next_tray": next_tray,
                     "next_slot": next_slot,
-                    "items": self.batch_items(),
+                    "items": items,
                 },
-                "processes": self.db.processes(),
-                "db_stats": self.db.stats(),
-                "kpis": self.kpis(),
+                "processes": procs,
+                "db_stats": stats,
+                "kpis": kpis,
                 "job": job_copy,
                 "auto_running": bool(self.auto_job["running"]),
             }
@@ -382,6 +419,11 @@ class ServerState:
                 self.auto_job["logs"] = self.auto_job["logs"][-MAX_LOGS:]
 
     def auto_list_files(self) -> list[dict[str, Any]]:
+        now_m = time.monotonic()
+        with self.lock:
+            cached = self._auto_files_cache
+            if cached is not None and (now_m - cached[0]) < 1.5:
+                return cached[1]
         log_dir = self.data_dir / "log"
         if not log_dir.is_dir():
             return []
@@ -401,7 +443,10 @@ class ServerState:
                 }
             )
         files.sort(key=lambda x: x["_ts"], reverse=True)
-        return [{k: v for k, v in f.items() if k != "_ts"} for f in files[:25]]
+        result = [{k: v for k, v in f.items() if k != "_ts"} for f in files[:25]]
+        with self.lock:
+            self._auto_files_cache = (now_m, result)
+        return result
 
     def auto_snapshot(self) -> dict[str, Any]:
         with self.lock:
@@ -513,6 +558,7 @@ class ServerState:
                         p.write_text("\n".join(lines) + "\n", encoding="utf-8")
                 except Exception:
                     pass
+                self.invalidate_auto_files()
 
         with self.lock:
             self.auto_worker = threading.Thread(target=_work, daemon=True)
@@ -668,6 +714,7 @@ class ServerState:
                 message=summary,
                 finished_at=datetime.now().strftime("%H:%M:%S"),
             )
+        self.invalidate_cache()
 
 
 def create_app(data_dir: str | Path | None = None, settings_path: str | Path | None = None) -> FastAPI:
@@ -675,6 +722,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
     state = ServerState(root_dir, Path(settings_path) if settings_path else None)
 
     app = FastAPI(title=f"{APP_NAME} Mobile API", version=APP_VERSION)
+    app.add_middleware(GZipMiddleware, minimum_size=800)
     app.state.tf = state
 
     # ---- API Endpoints ----------------------------------------------
@@ -744,6 +792,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             size = state.tray_size()
             tray, at = excel_writer.slot(idx - 1, size)
             next_tray, next_slot = excel_writer.slot(idx, size)
+            state.invalidate_cache()
         return {
             "ok": True,
             "index": idx,
@@ -766,6 +815,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
                     ("\n".join(state.batch_numbers) + "\n") if state.batch_numbers else "",
                     encoding="utf-8",
                 )
+            state.invalidate_cache()
         state.add_log(f"Undo รายการล่าสุด: {removed}", "warn")
         return {"ok": True, "removed": removed, "count": len(state.batch_numbers)}
 
@@ -775,6 +825,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             state.batch_numbers = []
             state.scan_file = None
             state.batch_source = ""
+            state.invalidate_cache()
         state.add_log("เริ่มชุดสแกน/รายการใหม่", "info")
         return {"ok": True}
 
@@ -792,6 +843,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             state.scan_file = None
             state.batch_source = paste_file.name
             state.db.register(lines)
+            state.invalidate_cache()
         state.add_log(f"นำเข้าจากการวางข้อมูล {len(lines)} เลข (ตัดซ้ำ {dupes})", "ok")
         return {"ok": True, "count": len(lines), "duplicates": dupes, "source": paste_file.name}
 
@@ -822,6 +874,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             state.scan_file = None
             state.batch_source = safe_name
             state.db.register(lines)
+            state.invalidate_cache()
         state.add_log(f"อัปโหลดไฟล์ {safe_name}: {len(lines)} เลข (ตัดซ้ำ {dupes})", "ok")
         return {"ok": True, "count": len(lines), "duplicates": dupes, "source": safe_name}
 
@@ -1060,6 +1113,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             fetcher.save_config(state.data_dir, site)
             state.site_cfg = site
             config.save(state.cfg, state.settings_path)
+            state.invalidate_cache()
         state.add_log("อัปเดตการตั้งค่าเรียบร้อยแล้ว", "ok")
         return state.snapshot()
 
@@ -1075,6 +1129,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             state.db.close()
             (state.data_dir / "tracking.db").unlink(missing_ok=True)
             state.db = Database(state.data_dir)
+            state.invalidate_cache()
         state.add_log(
             f"ล้างฐานข้อมูลแล้ว" + (f" (สำรองไว้ที่ {bak_name})" if bak_name else ""),
             "warn",
@@ -1238,6 +1293,11 @@ def main() -> None:
         default=str(config.APP_DIR / "mobile_data"),
         help="Data directory for tracking.db, Excel, Scan, and site_config.json",
     )
+    parser.add_argument(
+        "--verbose-log",
+        action="store_true",
+        help="Show per-request HTTP access logs in terminal (off by default for smoother Windows performance)",
+    )
     args = parser.parse_args()
 
     import uvicorn
@@ -1270,7 +1330,14 @@ def main() -> None:
         print(f"    python web_server.py --host 0.0.0.0 --port {args.port} --https")
     print("=" * 64)
 
-    uvicorn.run(create_app(data_dir=args.data_dir), host=args.host, port=args.port, **ssl_kwargs)
+    uvicorn.run(
+        create_app(data_dir=args.data_dir),
+        host=args.host,
+        port=args.port,
+        access_log=args.verbose_log,
+        timeout_keep_alive=30,
+        **ssl_kwargs,
+    )
 
 
 if __name__ == "__main__":
