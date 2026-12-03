@@ -1,4 +1,4 @@
-const CACHE_NAME = "traceflow-pwa-v3";
+const CACHE_NAME = "traceflow-pwa-v4";
 const APP_SHELL = [
   "/",
   "/static/styles.css",

@@ -192,6 +192,7 @@
     if (btn) btn.classList.add("active");
     if (name !== "scan") stopCamera();
     if (name === "report") loadResults();
+    if (name === "auto") refreshAutoState();
   }
 
   document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -236,6 +237,8 @@
     $("batchSourceTag").textContent = snap.batch.source || "ชุดใหม่";
     $("batchListMeta").textContent = `${count} ตัว`;
     $("runBatchSummary").textContent = `${count} ตัวในชุด`;
+    if ($("autoBatchTag")) $("autoBatchTag").textContent = `${count} Serial จากแท็บสแกน`;
+    if ($("autoRunningDot")) $("autoRunningDot").classList.toggle("show", Boolean(snap.auto_running));
 
     // Tray Switcher
     const trayWrap = $("traySegmented");
@@ -972,8 +975,182 @@
     }
   });
 
+  // ---- Auto SIIX (4 โหมด) -----------------------------------------
+  const autoState = {
+    mode: "trace",
+    optionsLoaded: false,
+    pollTimer: null,
+  };
+
+  function setAutoMode(mode) {
+    autoState.mode = mode;
+    document.querySelectorAll("#autoModeSeg button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.amode === mode);
+    });
+    $("autoFormTrace").classList.toggle("hidden", mode !== "trace");
+    $("autoFormRework").classList.toggle("hidden", mode !== "rework");
+    $("autoFormCancel").classList.toggle("hidden", mode !== "cancel");
+    $("autoFormAnalysis").classList.toggle("hidden", mode !== "analysis");
+  }
+
+  document.querySelectorAll("#autoModeSeg button").forEach((b) => {
+    b.addEventListener("click", () => setAutoMode(b.dataset.amode));
+  });
+
+  function fillSelect(el, items, defaultVal) {
+    el.innerHTML = items
+      .map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`)
+      .join("");
+    if (defaultVal && items.includes(defaultVal)) {
+      el.value = defaultVal;
+    }
+  }
+
+  function renderAutoState(data) {
+    if (!data) return;
+    if (!autoState.optionsLoaded) {
+      const procs = [data.proc_from_web, ...(data.default_processes || [])];
+      fillSelect($("autoTraceJudge"), procs, data.proc_from_web);
+      fillSelect($("autoCancelProc"), procs, data.proc_from_web);
+      fillSelect($("autoRwDefect"), data.defect_options || [], data.default_defect);
+      fillSelect($("autoRwAction"), data.action_options || [], data.default_action);
+      if (data.default_error_msg) $("autoRwErr").value = data.default_error_msg;
+      autoState.optionsLoaded = true;
+    }
+
+    $("autoBatchTag").textContent = `${data.batch_count || 0} Serial จากแท็บสแกน`;
+    const job = data.job || {};
+    const running = Boolean(job.running);
+    $("autoRunningDot").classList.toggle("show", running);
+    $("btnAutoStart").disabled = running;
+    $("btnAutoStop").disabled = !running;
+    $("btnAutoEmergency").disabled = !running;
+
+    const total = job.total || 0;
+    const done = job.done || 0;
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : running ? 15 : 0;
+    $("autoPercent").textContent = `${pct}%`;
+    $("autoProgressFill").style.width = `${pct}%`;
+    $("autoMessage").textContent = job.message || "พร้อมใช้งาน";
+
+    const logs = job.logs || [];
+    const feed = $("autoLogFeed");
+    if (!logs.length) {
+      feed.innerHTML = "ยังไม่มีบันทึกการทำงาน Auto SIIX";
+    } else {
+      feed.innerHTML = logs
+        .map(
+          (l) =>
+            `<div class="log-line ${escapeHtml(l.level || "info")}">[${escapeHtml(l.time)}] ${escapeHtml(l.message)}</div>`
+        )
+        .join("");
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    const files = data.files || [];
+    const filesWrap = $("autoFilesList");
+    if (!files.length) {
+      filesWrap.innerHTML = `<div class="empty-state">ยังไม่มีไฟล์ผลลัพธ์จาก Auto SIIX</div>`;
+    } else {
+      filesWrap.innerHTML = files
+        .map((f) => {
+          const kb = f.size >= 1024 ? `${(f.size / 1024).toFixed(1)} KB` : `${f.size} B`;
+          const href = `/api/auto/file/${encodeURIComponent(f.name)}`;
+          return `
+            <div class="auto-file-row">
+              <div>
+                <div class="auto-file-name">${escapeHtml(f.name)}</div>
+                <div class="auto-file-meta">${escapeHtml(f.mtime)} · ${kb}</div>
+              </div>
+              <a class="btn btn-outline btn-sm" href="${href}" download="${escapeHtml(f.name)}">โหลด</a>
+            </div>`;
+        })
+        .join("");
+    }
+
+    if (running && !autoState.pollTimer) {
+      autoState.pollTimer = setInterval(refreshAutoState, 900);
+    } else if (!running && autoState.pollTimer) {
+      clearInterval(autoState.pollTimer);
+      autoState.pollTimer = null;
+    }
+  }
+
+  async function refreshAutoState() {
+    try {
+      const data = await api("/api/auto/state");
+      renderAutoState(data);
+    } catch (_) {}
+  }
+
+  $("btnRefreshAuto").addEventListener("click", refreshAutoState);
+
+  $("btnAutoStart").addEventListener("click", async () => {
+    try {
+      let endpoint = "";
+      let body = {};
+      if (autoState.mode === "trace") {
+        endpoint = "/api/auto/trace-record";
+        body = {
+          tracking: $("autoTraceTracking").value.trim(),
+          judge: $("autoTraceJudge").value,
+          verify: $("autoTraceVerify").checked,
+        };
+      } else if (autoState.mode === "rework") {
+        endpoint = "/api/auto/rework";
+        body = {
+          error_msg: $("autoRwErr").value.trim(),
+          position: $("autoRwPos").value.trim(),
+          defect: $("autoRwDefect").value,
+          action: $("autoRwAction").value,
+        };
+      } else if (autoState.mode === "cancel") {
+        endpoint = "/api/auto/cancel-sn";
+        body = {
+          start_process: $("autoCancelProc").value,
+          cancel_mode: $("autoCancelMode").value,
+          try_next: $("autoCancelTryNext").checked,
+          stop_after_one: $("autoCancelStopOne").checked,
+        };
+      } else {
+        endpoint = "/api/auto/analysis";
+        body = {};
+      }
+      const res = await api(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      toast(`เริ่มโหมด ${res.mode} (${res.total} Serial)`, "ok");
+      await refreshAutoState();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("btnAutoStop").addEventListener("click", async () => {
+    try {
+      await api("/api/auto/stop", { method: "POST" });
+      toast("สั่งหยุดแล้ว (จะหยุดหลังทำตัวปัจจุบันเสร็จ)");
+      await refreshAutoState();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("btnAutoEmergency").addEventListener("click", async () => {
+    try {
+      await api("/api/auto/emergency-stop", { method: "POST" });
+      toast("สั่งหยุดฉุกเฉินทันที!", "err");
+      await refreshAutoState();
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
   // Boot
   initTheme();
   updateSoundUI();
   refreshState();
+  refreshAutoState();
 })();

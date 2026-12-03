@@ -25,6 +25,7 @@ except ImportError:
     )
 
 from core import APP_NAME, APP_VERSION, config, excel_writer, fetcher, txt_reader
+from core.auto_siix_ui import AutoSiixPanel
 from core.db import Database
 
 PAD = 12
@@ -388,11 +389,11 @@ class App(ctk.CTk):
 
     def _build(self) -> None:
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(4, weight=1)
+        self.grid_rowconfigure(2, weight=1)
 
         # 1) ส่วนหัว
         head = ctk.CTkFrame(self, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", padx=PAD * 2, pady=(PAD * 2, 8))
+        head.grid(row=0, column=0, sticky="ew", padx=PAD * 2, pady=(PAD * 2, 6))
         head.grid_columnconfigure(0, weight=1)
 
         title_col = ctk.CTkFrame(head, fg_color="transparent")
@@ -438,9 +439,41 @@ class App(ctk.CTk):
         )
         self.user_btn.pack(side="left")
 
+        # แถบสลับโหมดหลัก: Model Tracking | Auto SIIX (4 โหมด)
+        nav_bar = ctk.CTkFrame(self, fg_color="transparent")
+        nav_bar.grid(row=1, column=0, sticky="ew", padx=PAD * 2, pady=(0, 8))
+        self.main_view_switch = ctk.CTkSegmentedButton(
+            nav_bar,
+            values=["🔍 Model Tracking", "⚡ Auto SIIX (4 โหมด)"],
+            command=self._switch_main_view,
+            height=34,
+            font=ctk.CTkFont(size=13, weight="bold"),
+        )
+        self.main_view_switch.set("🔍 Model Tracking")
+        self.main_view_switch.pack(side="left")
+        ctk.CTkLabel(
+            nav_bar,
+            text="กด Esc หยุดฉุกเฉินทันทีในโหมด Auto SIIX",
+            font=ctk.CTkFont(size=11),
+            text_color="#8a94a6",
+        ).pack(side="right")
+
+        # Container สำหรับโหมด Model Tracking
+        self.tracking_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.tracking_frame.grid(row=2, column=0, sticky="nsew")
+        self.tracking_frame.grid_columnconfigure(0, weight=1)
+        self.tracking_frame.grid_rowconfigure(3, weight=1)
+
+        # Container สำหรับโหมด Auto SIIX (ซ่อนไว้ก่อน)
+        self.auto_panel = AutoSiixPanel(self, self)
+        self.auto_panel.grid(row=2, column=0, sticky="nsew", padx=PAD * 2, pady=(0, PAD * 2))
+        self.auto_panel.grid_remove()
+
+        self.bind("<Escape>", lambda _e: self.auto_panel.stop_emergency())
+
         # 2) แถบ KPI Dashboard สดในแอป
-        kpi_bar = ctk.CTkFrame(self, fg_color="transparent")
-        kpi_bar.grid(row=1, column=0, sticky="ew", padx=PAD * 2, pady=(0, 8))
+        kpi_bar = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
+        kpi_bar.grid(row=0, column=0, sticky="ew", padx=PAD * 2, pady=(0, 8))
         for col in range(4):
             kpi_bar.grid_columnconfigure(col, weight=1, uniform="kpi")
 
@@ -464,8 +497,8 @@ class App(ctk.CTk):
             self.kpi_cards[key] = (v_lbl, s_lbl)
 
         # 3) กล่องตั้งค่าอินพุตและตัวเลือก
-        box = ctk.CTkFrame(self, corner_radius=12)
-        box.grid(row=2, column=0, sticky="ew", padx=PAD * 2)
+        box = ctk.CTkFrame(self.tracking_frame, corner_radius=12)
+        box.grid(row=1, column=0, sticky="ew", padx=PAD * 2)
         box.grid_columnconfigure(1, weight=1)
 
         # แถวไฟล์ .txt + เลือกไฟล์ + วางเลข
@@ -556,8 +589,8 @@ class App(ctk.CTk):
         self.process_menu.pack(side="left", padx=8)
 
         # 4) แถบปุ่มหลัก
-        actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.grid(row=3, column=0, sticky="ew", padx=PAD * 2, pady=10)
+        actions = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
+        actions.grid(row=2, column=0, sticky="ew", padx=PAD * 2, pady=10)
 
         self.btn_run = ctk.CTkButton(
             actions,
@@ -629,8 +662,8 @@ class App(ctk.CTk):
         ).pack(side="right", padx=8)
 
         # 5) แผงกลาง: รายการ Serial + บันทึกการทำงาน (แยกสี)
-        mid = ctk.CTkFrame(self, fg_color="transparent")
-        mid.grid(row=4, column=0, sticky="nsew", padx=PAD * 2)
+        mid = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
+        mid.grid(row=3, column=0, sticky="nsew", padx=PAD * 2)
         mid.grid_columnconfigure(0, weight=2, uniform="m")
         mid.grid_columnconfigure(1, weight=3, uniform="m")
         mid.grid_rowconfigure(1, weight=1)
@@ -673,14 +706,22 @@ class App(ctk.CTk):
         self.log_box._textbox.tag_config("err", foreground="#f87171")
 
         # 6) แถบสถานะด้านล่าง
-        foot = ctk.CTkFrame(self, fg_color="transparent")
-        foot.grid(row=5, column=0, sticky="ew", padx=PAD * 2, pady=(10, PAD * 2))
+        foot = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
+        foot.grid(row=4, column=0, sticky="ew", padx=PAD * 2, pady=(10, PAD * 2))
         foot.grid_columnconfigure(0, weight=1)
         self.progress = ctk.CTkProgressBar(foot)
         self.progress.set(0)
         self.progress.grid(row=0, column=0, sticky="ew", padx=(0, PAD))
         self.status = ctk.CTkLabel(foot, text="พร้อมใช้งาน", text_color="#9aa4b2")
         self.status.grid(row=0, column=1, sticky="e")
+
+    def _switch_main_view(self, view: str) -> None:
+        if "Auto SIIX" in view:
+            self.tracking_frame.grid_remove()
+            self.auto_panel.grid()
+        else:
+            self.auto_panel.grid_remove()
+            self.tracking_frame.grid()
 
     # ---- ตัวช่วยจัดการถาด / ธีม / ตั้งค่า -----------------------------
 
@@ -1312,6 +1353,8 @@ class App(ctk.CTk):
 
     def _on_close(self) -> None:
         self.stop_event.set()
+        if hasattr(self, "auto_panel"):
+            self.auto_panel.stop_emergency()
         self._save_cfg()
         if self.db:
             self.db.close()

@@ -18,13 +18,14 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from core import APP_NAME, APP_VERSION, config, excel_writer, fetcher, txt_reader
+from core import APP_NAME, APP_VERSION, auto_siix, config, excel_writer, fetcher, txt_reader
 from core.db import Database
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -145,6 +146,41 @@ class ClearDbPayload(BaseModel):
     backup: bool = True
 
 
+class AutoTraceRecordPayload(BaseModel):
+    judge: str = auto_siix.PROC_FROM_WEB
+    tracking: str = ""
+    serials: list[str] | None = None
+    verify: bool = True
+
+
+class AutoReworkPayload(BaseModel):
+    serials: list[str] | None = None
+    error_msg: str = auto_siix.RW_ERROR_MSG
+    position: str = ""
+    defect: str = auto_siix.RW_DEFECT
+    action: str = auto_siix.RW_ACTION
+
+
+class AutoCancelPayload(BaseModel):
+    serials: list[str] | None = None
+    start_process: str = auto_siix.PROC_FROM_WEB
+    cancel_mode: str = "single"
+    try_next: bool = True
+    stop_after_one: bool = False
+
+
+class AutoAnalysisPayload(BaseModel):
+    serials: list[str] | None = None
+
+
+def _base_origin(site_cfg: dict | None) -> str:
+    url = (site_cfg or {}).get("trace_url") or auto_siix.DEFAULT_BASE_URL
+    parts = urlsplit(url)
+    if parts.scheme and parts.netloc:
+        return f"{parts.scheme}://{parts.netloc}"
+    return auto_siix.DEFAULT_BASE_URL
+
+
 class ServerState:
     """สถานะรวมของฝั่ง Server (Thread-safe สำหรับการเรียกจากมือถือหลายเครื่องพร้อมกัน)"""
 
@@ -185,8 +221,24 @@ class ServerState:
             "logs": [],
         }
 
+        # สถานะ Auto SIIX (4 โหมด)
+        self.auto_flags = auto_siix.AutoStopFlags()
+        self.auto_worker: threading.Thread | None = None
+        self.auto_job: dict[str, Any] = {
+            "running": False,
+            "mode": "",
+            "done": 0,
+            "total": 0,
+            "message": "พร้อมใช้งาน",
+            "started_at": None,
+            "finished_at": None,
+            "logs": [],
+            "last_files": [],
+        }
+
     def close(self) -> None:
         self.stop_event.set()
+        self.auto_flags.request_emergency()
         with self.lock:
             self.db.close()
 
@@ -301,7 +353,171 @@ class ServerState:
                 "db_stats": self.db.stats(),
                 "kpis": self.kpis(),
                 "job": job_copy,
+                "auto_running": bool(self.auto_job["running"]),
             }
+
+    # ---- Auto SIIX (4 โหมด) ฝั่ง Server ------------------------------
+
+    def auto_log_dir(self) -> Path:
+        p = self.data_dir / "log"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def auto_add_log(self, message: str) -> None:
+        lvl = "info"
+        if any(k in message for k in ("✗", "✘", "‼")):
+            lvl = "err"
+        elif any(k in message for k in ("⏱", "⚠")):
+            lvl = "warn"
+        elif "✓" in message or "💾" in message:
+            lvl = "ok"
+        entry = {
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "level": lvl,
+            "message": message,
+        }
+        with self.lock:
+            self.auto_job["logs"].append(entry)
+            if len(self.auto_job["logs"]) > MAX_LOGS:
+                self.auto_job["logs"] = self.auto_job["logs"][-MAX_LOGS:]
+
+    def auto_list_files(self) -> list[dict[str, Any]]:
+        log_dir = self.data_dir / "log"
+        if not log_dir.is_dir():
+            return []
+        files = []
+        for p in log_dir.iterdir():
+            if not p.is_file():
+                continue
+            if p.suffix.lower() not in (".csv", ".xlsx", ".txt"):
+                continue
+            st = p.stat()
+            files.append(
+                {
+                    "name": p.name,
+                    "size": st.st_size,
+                    "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                    "_ts": st.st_mtime,
+                }
+            )
+        files.sort(key=lambda x: x["_ts"], reverse=True)
+        return [{k: v for k, v in f.items() if k != "_ts"} for f in files[:25]]
+
+    def auto_snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            job_copy = dict(self.auto_job)
+            job_copy["logs"] = list(self.auto_job["logs"][-100:])
+            batch_count = len(self.batch_numbers)
+        return {
+            "job": job_copy,
+            "batch_count": batch_count,
+            "proc_from_web": auto_siix.PROC_FROM_WEB,
+            "default_processes": list(auto_siix.DEFAULT_PROCESSES),
+            "defect_options": list(auto_siix.RW_DEFECT_OPTIONS),
+            "action_options": list(auto_siix.RW_ACTION_OPTIONS),
+            "default_error_msg": auto_siix.RW_ERROR_MSG,
+            "default_defect": auto_siix.RW_DEFECT,
+            "default_action": auto_siix.RW_ACTION,
+            "files": self.auto_list_files(),
+        }
+
+    def resolve_auto_serials(self, provided: list[str] | None) -> list[str]:
+        if provided is not None and len(provided) > 0:
+            raw = [str(s).strip() for s in provided if str(s).strip()]
+        else:
+            with self.lock:
+                raw = list(self.batch_numbers)
+        return list(dict.fromkeys(raw))
+
+    def start_auto_job(self, mode: str, total: int, runner_fn) -> dict[str, Any]:
+        with self.lock:
+            if self.auto_worker and self.auto_worker.is_alive():
+                raise HTTPException(status_code=409, detail="Auto SIIX กำลังทำงานอยู่ กรุณารอให้เสร็จหรือกดหยุดก่อน")
+            self.auto_flags.reset()
+            self.auto_job.update(
+                running=True,
+                mode=mode,
+                done=0,
+                total=total,
+                message=f"กำลังเริ่มโหมด {mode} ({total} รายการ)...",
+                started_at=datetime.now().strftime("%H:%M:%S"),
+                finished_at=None,
+                last_files=[],
+            )
+            site_cfg = dict(self.site_cfg)
+            creds = self.creds
+            headless = bool(site_cfg.get("headless_search", False))
+
+        def _work() -> None:
+            log_dir = self.auto_log_dir()
+            web = None
+            produced: list[str] = []
+
+            def prog_cb(done: int, tot: int, txt: str) -> None:
+                with self.lock:
+                    self.auto_job.update(done=done, total=tot, message=txt)
+
+            try:
+                if site_cfg.get("mode") == "mock":
+                    self.auto_add_log("เริ่ม Auto SIIX ในโหมดทดสอบ (Mock)")
+                    web = auto_siix.MockAutoSiixWeb(log=self.auto_add_log, flags=self.auto_flags)
+                else:
+                    web = auto_siix.AutoSiixWeb(
+                        base_url=_base_origin(site_cfg),
+                        log=self.auto_add_log,
+                        log_dir=log_dir,
+                        flags=self.auto_flags,
+                        creds=creds,
+                        headless=headless,
+                    )
+                res = runner_fn(web, self.auto_add_log, prog_cb, log_dir, self.auto_flags)
+                if isinstance(res, dict):
+                    for key in ("files", "verify_files"):
+                        val = res.get(key)
+                        if isinstance(val, dict):
+                            for path_str in val.values():
+                                if path_str:
+                                    produced.append(Path(path_str).name)
+                    if res.get("csv"):
+                        produced.append(Path(res["csv"]).name)
+                summary = f"เสร็จสิ้นโหมด {mode}"
+                if isinstance(res, dict) and "ok" in res and "total" in res:
+                    summary = f"{mode}: ผ่าน {res['ok']}/{res['total']}"
+                with self.lock:
+                    self.auto_job.update(
+                        running=False,
+                        message=summary,
+                        finished_at=datetime.now().strftime("%H:%M:%S"),
+                        last_files=list(dict.fromkeys(produced)),
+                    )
+            except Exception as exc:
+                self.auto_add_log(f"✗ ผิดพลาด: {exc}")
+                with self.lock:
+                    self.auto_job.update(
+                        running=False,
+                        message=f"ผิดพลาด: {exc}",
+                        finished_at=datetime.now().strftime("%H:%M:%S"),
+                    )
+            finally:
+                if web is not None:
+                    try:
+                        web.close()
+                    except Exception:
+                        pass
+                # บันทึก run_log_*.txt ลงโฟลเดอร์ log อัตโนมัติเหมือน AutoSIIXTool v40
+                try:
+                    with self.lock:
+                        lines = [f"[{e['time']}] {e['message']}" for e in self.auto_job["logs"]]
+                    if lines:
+                        p = auto_siix.out_path(log_dir, f"run_log_{datetime.now():%Y%m%d_%H%M%S}.txt")
+                        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+
+        with self.lock:
+            self.auto_worker = threading.Thread(target=_work, daemon=True)
+            self.auto_worker.start()
+        return {"started": True, "mode": mode, "total": total}
 
     def start_search(self, field: str, research_mode: str, headless_search: bool) -> dict[str, Any]:
         if field not in fetcher.FIELDS:
@@ -864,6 +1080,130 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             "warn",
         )
         return {"ok": True, "backup": bak_name}
+
+    # ---- Auto SIIX API (ครบทั้ง 4 โหมด + ดาวน์โหลดผลลัพธ์) ------------
+
+    @app.get("/api/auto/state")
+    def auto_state():
+        return state.auto_snapshot()
+
+    @app.post("/api/auto/trace-record")
+    def auto_trace_record(payload: AutoTraceRecordPayload):
+        tracking = payload.tracking.strip()
+        if not auto_siix.RE_TRACKING.match(tracking):
+            raise HTTPException(
+                status_code=400,
+                detail="รูปแบบ Tracking ไม่ถูกต้อง (ต้องเป็นตัวเลข-Lot เช่น 1234567890-1)",
+            )
+        serials = state.resolve_auto_serials(payload.serials)
+        if not serials:
+            raise HTTPException(
+                status_code=400,
+                detail="ยังไม่มี Serial — สแกน วางเลข หรืออัปโหลดไฟล์ .txt ในแท็บสแกนก่อน",
+            )
+        jobs = [{"id": "mobile_1", "file": "MobileBatch", "tracking": tracking, "serials": serials}]
+        cfg = {"judge": payload.judge or auto_siix.PROC_FROM_WEB, "verify": bool(payload.verify)}
+        return state.start_auto_job(
+            "Trace Record",
+            len(serials),
+            lambda web, log_fn, prog_fn, log_dir, flags: auto_siix.run_trace_record_job(
+                web, jobs, cfg, log_dir, log=log_fn, progress_cb=prog_fn, flags=flags
+            ),
+        )
+
+    @app.post("/api/auto/rework")
+    def auto_rework(payload: AutoReworkPayload):
+        serials = state.resolve_auto_serials(payload.serials)
+        if not serials:
+            raise HTTPException(
+                status_code=400,
+                detail="ยังไม่มี Serial — สแกน วางเลข หรืออัปโหลดไฟล์ .txt ในแท็บสแกนก่อน",
+            )
+        if not payload.defect.strip() or not payload.action.strip():
+            raise HTTPException(status_code=400, detail="Defect Symptom และ Rework Action ต้องไม่ว่าง")
+        cfg = {
+            "error_msg": payload.error_msg.strip() or auto_siix.RW_ERROR_MSG,
+            "position": payload.position.strip(),
+            "defect": payload.defect.strip(),
+            "action": payload.action.strip(),
+        }
+        return state.start_auto_job(
+            "Rework 13 ขั้น",
+            len(serials),
+            lambda web, log_fn, prog_fn, log_dir, flags: auto_siix.run_production_rework_job(
+                web, serials, cfg, log_dir, log=log_fn, progress_cb=prog_fn, flags=flags
+            ),
+        )
+
+    @app.post("/api/auto/cancel-sn")
+    def auto_cancel_sn(payload: AutoCancelPayload):
+        serials = state.resolve_auto_serials(payload.serials)
+        if not serials:
+            raise HTTPException(
+                status_code=400,
+                detail="ยังไม่มี Serial — สแกน วางเลข หรืออัปโหลดไฟล์ .txt ในแท็บสแกนก่อน",
+            )
+        if payload.cancel_mode not in ("single", "cascade", "web"):
+            raise HTTPException(status_code=400, detail="cancel_mode ต้องเป็น single, cascade หรือ web")
+        cfg = {
+            "start_process": payload.start_process or auto_siix.PROC_FROM_WEB,
+            "cancel_mode": payload.cancel_mode,
+            "try_next": bool(payload.try_next),
+            "stop_after_one": bool(payload.stop_after_one),
+        }
+        return state.start_auto_job(
+            "Cancel SN",
+            len(serials),
+            lambda web, log_fn, prog_fn, log_dir, flags: auto_siix.run_cancel_sn_job(
+                web, serials, cfg, log_dir, log=log_fn, progress_cb=prog_fn, flags=flags
+            ),
+        )
+
+    @app.post("/api/auto/analysis")
+    def auto_analysis(payload: AutoAnalysisPayload):
+        serials = state.resolve_auto_serials(payload.serials)
+        if not serials:
+            raise HTTPException(
+                status_code=400,
+                detail="ยังไม่มี Serial — สแกน วางเลข หรืออัปโหลดไฟล์ .txt ในแท็บสแกนก่อน",
+            )
+        return state.start_auto_job(
+            "Trace Analysis",
+            len(serials),
+            lambda web, log_fn, prog_fn, log_dir, flags: auto_siix.run_engineer_analysis_job(
+                web, serials, log_dir, log=log_fn, progress_cb=prog_fn, flags=flags
+            ),
+        )
+
+    @app.post("/api/auto/stop")
+    def auto_stop():
+        state.auto_flags.request_stop()
+        state.auto_add_log("⏸ รับคำสั่งหยุดจากมือถือ (จะหยุดหลังทำตัวปัจจุบันเสร็จ)")
+        return {"ok": True}
+
+    @app.post("/api/auto/emergency-stop")
+    def auto_emergency_stop():
+        state.auto_flags.request_emergency()
+        state.auto_add_log("‼ รับคำสั่งหยุดฉุกเฉินทันทีจากมือถือ!")
+        return {"ok": True}
+
+    @app.get("/api/auto/file/{filename}")
+    def auto_download_file(filename: str):
+        safe = Path(filename).name
+        if safe != filename or ".." in filename or "/" in filename or "\\" in filename:
+            raise HTTPException(status_code=400, detail="ชื่อไฟล์ไม่ถูกต้อง")
+        log_dir = state.auto_log_dir().resolve()
+        target = (log_dir / safe).resolve()
+        if target.parent != log_dir or not target.is_file():
+            raise HTTPException(status_code=404, detail="ไม่พบไฟล์ผลลัพธ์")
+        media = "application/octet-stream"
+        if target.suffix.lower() == ".csv":
+            media = "text/csv; charset=utf-8"
+        elif target.suffix.lower() == ".xlsx":
+            media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        elif target.suffix.lower() == ".txt":
+            media = "text/plain; charset=utf-8"
+        return FileResponse(target, media_type=media, filename=target.name)
 
     # ---- เสิร์ฟหน้าเว็บ Mobile PWA -----------------------------------
 

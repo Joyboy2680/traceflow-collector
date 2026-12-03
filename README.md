@@ -94,6 +94,26 @@ python -m PyInstaller -y --clean TraceFlowCollector.spec
 
 ---
 
+## โหมด Auto SIIX (ครบทั้ง 4 งาน — เทียบเท่า AutoSIIXTool v40 web)
+
+สลับแท็บด้านบนของแอป Desktop เป็น **`⚡ Auto SIIX (4 โหมด)`** หรือเปิดแท็บ **`Auto`** บนมือถือเพื่อสั่งรันบน PC ได้ครบทุกขั้นตอน:
+
+1. **🏭 Production — Trace Record (`/traceability/traceRecord`)**
+   - สแกน Tracking (`ตัวเลข-Lot`) ขึ้นคิวอัตโนมัติ เลือกได้หลายไฟล์ `.txt` ในคิวเดียว
+   - ยืนยันสวิตช์ S/N เป็น **Manual** ก่อนยิง (กันกดพลาด) · รัน **รอบ 2 อัตโนมัติ** สำหรับตัว `TIMEOUT`/`NG`
+   - **ตรวจซ้ำอัตโนมัติ (Auto-Verify)** ใน `/traceability/trace#1` ส่งออก `trace_result_*.csv`, `verify_*.csv` และ `verify_*.xlsx` (แยกชีทละ MODEL)
+2. **🔧 Production — Trace Analysis / Rework 13 ขั้น (`/traceability/analysis`)**
+   - ครบทั้ง 3 ช่วง: `Analyze Fail Before Process` → `Create Rework Record` (ครบทั้ง **36 Defect Symptoms** และ **Rework Action**) → กด `Reload Data` ที่ Rework S/N แล้วกดดินสอ `Pass` ให้ครบทุกแถว
+   - ตรวจ Serial ใน Popup ทุกครั้งก่อนกดยืนยัน (ไม่ตรงสั่ง Cancel ทันที) ส่งออก `rework_result_*.csv`
+3. **🛠 Engineer — Cancel SN (`/traceability/snCancel`)**
+   - รองรับ **Single / Cascade**, โหมด `Already Cancelled → ลอง Process ถัดไปอัตโนมัติ` และ `หยุดหลังทำ 1 Serial`
+   - ส่งออก `cancel_result_*.csv` และ `not_cancelled_*.txt`
+4. **🔬 Engineer — Trace Analysis (`/traceability/analysis`)**
+   - ค้นหา Serial (ขยาย Start Date 180 วันอัตโนมัติ) → กดดินสอ → ตรวจ Serial ตรงเป๊ะ → กด Update ส่งออก `analysis_result_*.csv`
+- มีปุ่ม **หยุด 2 ระดับ** (`■ หยุด` หลังทำตัวปัจจุบันเสร็จ / `‼ ฉุกเฉิน` หรือกด **`Esc`** หยุดทันที), ตัวเลือก `📌 อยู่บนสุดเสมอ`, สแกน 18 หลักอัตโนมัติพร้อมปุ่ม `↩ ครั้งก่อน` และบันทึก `run_log_*.txt` ทุกครั้ง
+
+---
+
 ## การทดสอบ (Tests)
 
 ```bash
@@ -108,16 +128,18 @@ python smoke_test.py
 
 ```text
 traceflow-collector/
-├── app.py                      # หน้าตาโปรแกรม Desktop (CustomTkinter)
-├── web_server.py               # เซิร์ฟเวอร์ FastAPI สำหรับโหมดมือถือ (LAN / PWA)
-├── web/                        # หน้าเว็บแอปมือถือ (PWA: HTML/CSS/JS + กล้องสแกนบาร์โค้ด)
+├── app.py                      # หน้าตาโปรแกรม Desktop (Model Tracking + Auto SIIX 4 โหมด)
+├── web_server.py               # เซิร์ฟเวอร์ FastAPI สำหรับโหมดมือถือ (LAN / PWA + /api/auto/*)
+├── web/                        # หน้าเว็บแอปมือถือ (PWA: HTML/CSS/JS + กล้องสแกนบาร์โค้ด + แท็บ Auto)
 ├── core/
 │   ├── __init__.py             # ข้อมูลชื่อและเวอร์ชันโปรแกรม
 │   ├── config.py               # จัดการ settings.json และขนาดถาดที่กำหนดเอง
 │   ├── txt_reader.py           # อ่านไฟล์ .txt / ข้อความที่วาง (รองรับหลาย encoding)
 │   ├── db.py                   # SQLite แบบ Thread-safe + Chunked query + Backup
 │   ├── fetcher.py              # Playwright + Chrome (Stop/Retry/Auto-Relogin/Headless) + Mock
-│   └── excel_writer.py         # สร้างรายงาน Excel, CSV และจัดระเบียบโฟลเดอร์
+│   ├── excel_writer.py         # สร้างรายงาน Excel, CSV และจัดระเบียบโฟลเดอร์
+│   ├── auto_siix.py            # เอ็นจิน Auto SIIX ครบทั้ง 4 โหมด + 36 Defect Symptoms + Mock
+│   └── auto_siix_ui.py         # หน้าตา GUI แผงควบคุม Auto SIIX ใน Desktop App
 ├── tests/                      # ชุด Unit & API Tests (pytest)
 ├── sample/numbers.txt          # ไฟล์ตัวอย่างข้อมูลจำลองสำหรับทดสอบ
 ├── site_config.example.json    # ตัวอย่างไฟล์ตั้งค่าเว็บ

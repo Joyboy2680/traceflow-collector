@@ -297,7 +297,120 @@
         </div>
       </section>
 
-      <!-- TAB 4: SETTINGS & LOGIN -->
+      <!-- TAB 4: AUTO SIIX (4 MODES) -->
+      <section id="tab-auto" class="tab-panel" aria-label="Auto SIIX 4 โหมด">
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">Auto SIIX (4 โหมดอัตโนมัติ)</h2>
+            <span id="autoBatchTag" class="card-sub">0 Serial จากแท็บสแกน</span>
+          </div>
+
+          <div id="autoModeSeg" class="segmented segmented-2x2" style="margin-bottom: 12px;">
+            <button type="button" data-amode="trace" class="active">Trace Record</button>
+            <button type="button" data-amode="rework">Rework 13 ขั้น</button>
+            <button type="button" data-amode="cancel">Cancel SN</button>
+            <button type="button" data-amode="analysis">Trace Analysis</button>
+          </div>
+
+          <!-- 1) Trace Record Form -->
+          <div id="autoFormTrace" class="auto-subform">
+            <div class="field-group">
+              <label class="field-label" for="autoTraceTracking">Tracking (เช่น 1234567890-1)</label>
+              <input id="autoTraceTracking" class="input mono" type="text" placeholder="1234567890-1" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="autoTraceJudge">Process / Judge</label>
+              <select id="autoTraceJudge" class="select"></select>
+            </div>
+            <label class="switch-row">
+              <span>ตรวจซ้ำอัตโนมัติ (Trace Inquiry + Excel ชีทละ MODEL)</span>
+              <input id="autoTraceVerify" type="checkbox" checked />
+            </label>
+          </div>
+
+          <!-- 2) Rework 13 Steps Form -->
+          <div id="autoFormRework" class="auto-subform hidden">
+            <div class="field-group">
+              <label class="field-label" for="autoRwErr">Error Message (Analyze Fail)</label>
+              <input id="autoRwErr" class="input" type="text" value="REWORK" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="autoRwPos">Position (ไม่บังคับ)</label>
+              <input id="autoRwPos" class="input mono" type="text" placeholder="ว่างได้ หรือระบุตำแหน่ง เช่น C101" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="autoRwDefect">Defect Symptom (36 อาการครบ)</label>
+              <select id="autoRwDefect" class="select"></select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="autoRwAction">Rework Action</label>
+              <select id="autoRwAction" class="select"></select>
+            </div>
+          </div>
+
+          <!-- 3) Cancel SN Form -->
+          <div id="autoFormCancel" class="auto-subform hidden">
+            <div class="field-group">
+              <label class="field-label" for="autoCancelProc">Process เริ่มต้น</label>
+              <select id="autoCancelProc" class="select"></select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="autoCancelMode">Cancel Mode</label>
+              <select id="autoCancelMode" class="select">
+                <option value="single">Single (ยกเลิกเฉพาะ Process นี้)</option>
+                <option value="cascade">Cascade (ยกเลิกต่อเนื่องทุก Process ถัดไป)</option>
+                <option value="web">ตามที่เลือกไว้ในเว็บ</option>
+              </select>
+            </div>
+            <label class="switch-row">
+              <span>Already Cancelled → ลอง Process ถัดไปอัตโนมัติ</span>
+              <input id="autoCancelTryNext" type="checkbox" checked />
+            </label>
+            <label class="switch-row">
+              <span>หยุดหลังทำ 1 Serial (ทดสอบตรวจผลก่อน)</span>
+              <input id="autoCancelStopOne" type="checkbox" />
+            </label>
+          </div>
+
+          <!-- 4) Engineer Trace Analysis Form -->
+          <div id="autoFormAnalysis" class="auto-subform hidden">
+            <div class="empty-state" style="padding: 12px 6px;">
+              ค้นหา Serial (ขยาย Start Date 180 วันอัตโนมัติ) → กดดินสอ → ตรวจ Serial ใน Popup ตรงเป๊ะ → กด Update<br />
+              ใช้รายการ Serial ทั้งหมดที่สแกนหรือนำเข้าไว้ในแท็บ "สแกน"
+            </div>
+          </div>
+
+          <div class="btn-grid-3" style="margin-top: 12px;">
+            <button id="btnAutoStart" class="btn btn-success btn-sm" type="button">▶ เริ่มทำงาน</button>
+            <button id="btnAutoStop" class="btn btn-outline-danger btn-sm" type="button" disabled>■ หยุด</button>
+            <button id="btnAutoEmergency" class="btn btn-danger btn-sm" type="button" disabled>‼ ฉุกเฉิน</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">สถานะ Auto SIIX บน PC</h2>
+            <span id="autoPercent" class="card-sub">0%</span>
+          </div>
+          <div id="autoMessage" class="card-sub">พร้อมใช้งาน</div>
+          <div class="progress-track">
+            <div id="autoProgressFill" class="progress-fill"></div>
+          </div>
+          <div id="autoLogFeed" class="log-feed" style="margin-top: 10px;">ยังไม่มีบันทึกการทำงาน Auto SIIX</div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 class="card-title">ไฟล์ผลลัพธ์ (CSV / Excel / Log)</h2>
+            <button id="btnRefreshAuto" class="btn btn-outline btn-sm" type="button">รีเฟรช</button>
+          </div>
+          <div id="autoFilesList" class="list-wrap">
+            <div class="empty-state">ยังไม่มีไฟล์ผลลัพธ์จาก Auto SIIX</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SETTINGS & LOGIN -->
       <section id="tab-settings" class="tab-panel" aria-label="ตั้งค่าและเข้าสู่ระบบ">
         <div class="card">
           <div class="card-head">
@@ -380,6 +493,11 @@
           <svg class="svg-ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
           <span>ค้นหา</span>
           <span id="runningDot" class="nav-dot"></span>
+        </button>
+        <button class="nav-btn" type="button" data-tab="auto">
+          <svg class="svg-ico" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          <span>Auto</span>
+          <span id="autoRunningDot" class="nav-dot"></span>
         </button>
         <button class="nav-btn" type="button" data-tab="report">
           <svg class="svg-ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
