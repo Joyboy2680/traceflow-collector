@@ -529,6 +529,7 @@ class ServerState:
                 if isinstance(res, dict) and "ok" in res and "total" in res:
                     summary = f"{mode}: ผ่าน {res['ok']}/{res['total']}"
                 with self.lock:
+                    self._auto_files_cache = None
                     self.auto_job.update(
                         running=False,
                         message=summary,
@@ -538,6 +539,7 @@ class ServerState:
             except Exception as exc:
                 self.auto_add_log(f"✗ ผิดพลาด: {exc}")
                 with self.lock:
+                    self._auto_files_cache = None
                     self.auto_job.update(
                         running=False,
                         message=f"ผิดพลาด: {exc}",
