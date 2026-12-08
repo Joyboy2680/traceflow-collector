@@ -14,7 +14,9 @@ dist/
 # Runtime state, browser profile, secrets, and production data (NEVER commit!)
 browser_profile/
 settings.json
+credentials.dpapi
 site_config.json
+log/
 *.db
 *.db-journal
 *.db-wal

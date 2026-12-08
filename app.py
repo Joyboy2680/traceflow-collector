@@ -24,11 +24,49 @@ except ImportError:
         "รัน:  pip install -r requirements.txt"
     )
 
-from core import APP_NAME, APP_VERSION, config, excel_writer, fetcher, txt_reader
+from core import APP_NAME, APP_VERSION, config, cred_store, excel_writer, fetcher, txt_reader
 from core.auto_siix_ui import AutoSiixPanel
 from core.db import Database
 
+try:
+    from PIL import Image as _PilImage
+except ImportError:
+    _PilImage = None  # type: ignore[assignment]
+
 PAD = 12
+
+
+def _resource_path(rel: str) -> Path:
+    """หาไฟล์ทรัพยากร (เช่น assets/logo.png) รองรับทั้งตอนรันปกติและแพ็ก .exe (PyInstaller)"""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    p = base / rel
+    if p.is_file():
+        return p
+    return config.APP_DIR / rel
+
+
+def _load_logo_image(size: int) -> ctk.CTkImage | None:
+    if _PilImage is None:
+        return None
+    path = _resource_path("assets/logo.png")
+    if not path.is_file():
+        return None
+    try:
+        im = _PilImage.open(path).convert("RGBA")
+        return ctk.CTkImage(light_image=im, dark_image=im, size=(size, size))
+    except Exception:
+        return None
+
+
+def _apply_window_icon(win) -> None:
+    if platform.system() != "Windows":
+        return
+    ico = _resource_path("assets/icon.ico")
+    if ico.is_file():
+        try:
+            win.iconbitmap(str(ico))
+        except Exception:
+            pass
 MODE_NAMES = {"browser": "ค้นจริง (Chrome)", "mock": "ทดสอบ (mock)"}
 FIELD_NAMES = {k: name for k, (name, _label) in fetcher.FIELDS.items()}
 EXPORT_SCOPES = [
@@ -58,59 +96,102 @@ def open_in_os(path: str | Path) -> None:
 
 
 class LoginWindow(ctk.CTkToplevel):
-    """หน้าเข้าสู่ระบบ — ตรวจสอบชื่อผู้ใช้/รหัสผ่านกับเว็บจริงโดยไม่บันทึกรหัสผ่านลงเครื่อง"""
+    """หน้าเข้าสู่ระบบ — รองรับจำ User/Password แบบเข้ารหัส Windows DPAPI"""
 
     def __init__(self, app: App):
         super().__init__(app)
         self.app = app
         self.result = None
         self.title(f"เข้าสู่ระบบ — {APP_NAME}")
-        self.geometry("460x580")
+        self.geometry("460x620")
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", app._on_close)
+        _apply_window_icon(self)
 
         box = ctk.CTkFrame(self, fg_color="transparent")
-        box.pack(fill="both", expand=True, padx=36, pady=30)
+        box.pack(fill="both", expand=True, padx=34, pady=26)
 
+        # ส่วนหัวพร้อมโลโก้ TraceFlow
+        head = ctk.CTkFrame(box, fg_color="transparent")
+        head.pack(fill="x", pady=(0, 8))
+        self._logo = _load_logo_image(54)
+        if self._logo is not None:
+            ctk.CTkLabel(head, image=self._logo, text="").pack(side="left", padx=(0, 12))
+        title_box = ctk.CTkFrame(head, fg_color="transparent")
+        title_box.pack(side="left", fill="x", expand=True)
         ctk.CTkLabel(
-            box,
-            text=f"{APP_NAME}\nv{APP_VERSION}",
+            title_box,
+            text=APP_NAME,
             justify="left",
-            font=ctk.CTkFont(size=26, weight="bold"),
+            font=ctk.CTkFont(size=22, weight="bold"),
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            title_box,
+            text=f"v{APP_VERSION} · MES Traceability & Auto SIIX",
+            text_color=("#0284c7", "#38bdf8"),
+            font=ctk.CTkFont(size=12, weight="bold"),
         ).pack(anchor="w")
 
         trace_url = (app.site_cfg or fetcher.DEFAULT_CONFIG).get("trace_url", "")
         ctk.CTkLabel(
             box,
             text=f"เข้าสู่ระบบ MES Traceability\n{trace_url}",
-            text_color="#9aa4b2",
+            text_color=("#64748b", "#94a3b8"),
             justify="left",
-        ).pack(anchor="w", pady=(6, 22))
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w", pady=(6, 18))
 
-        ctk.CTkLabel(box, text="User ID หรือ Email", anchor="w").pack(fill="x")
-        self.user = ctk.CTkEntry(box, height=40, placeholder_text="username")
-        self.user.pack(fill="x", pady=(4, 14))
+        ctk.CTkLabel(box, text="User ID หรือ Email", anchor="w", font=ctk.CTkFont(weight="bold")).pack(fill="x")
+        self.user = ctk.CTkEntry(box, height=40, corner_radius=10, placeholder_text="username")
+        self.user.pack(fill="x", pady=(4, 12))
 
-        ctk.CTkLabel(box, text="รหัสผ่าน", anchor="w").pack(fill="x")
-        self.pw = ctk.CTkEntry(box, height=40, show="•")
-        self.pw.pack(fill="x", pady=(4, 6))
+        ctk.CTkLabel(box, text="รหัสผ่าน", anchor="w", font=ctk.CTkFont(weight="bold")).pack(fill="x")
+        self.pw = ctk.CTkEntry(box, height=40, corner_radius=10, show="•")
+        self.pw.pack(fill="x", pady=(4, 8))
 
+        opts_row = ctk.CTkFrame(box, fg_color="transparent")
+        opts_row.pack(fill="x", pady=(0, 4))
         self.show_pw = ctk.CTkCheckBox(
-            box,
+            opts_row,
             text="แสดงรหัสผ่าน",
             command=lambda: self.pw.configure(show="" if self.show_pw.get() else "•"),
         )
-        self.show_pw.pack(anchor="w")
+        self.show_pw.pack(side="left")
+
+        saved = cred_store.load_credentials()
+        self.remember_var = ctk.BooleanVar(value=True)
+        self.remember_chk = ctk.CTkCheckBox(
+            box,
+            text="จำชื่อผู้ใช้และรหัสผ่านบนเครื่องนี้ (เข้ารหัสปลอดภัย)",
+            variable=self.remember_var,
+        )
+        self.remember_chk.pack(anchor="w", pady=(4, 0))
+
+        self.clear_saved_btn = ctk.CTkButton(
+            box,
+            text="ล้างชื่อผู้ใช้และรหัสผ่านที่จำไว้",
+            height=26,
+            fg_color="transparent",
+            text_color=("#dc2626", "#f87171"),
+            hover_color=("#fee2e2", "#3b1720"),
+            font=ctk.CTkFont(size=11),
+            command=self._clear_saved,
+        )
+        if saved:
+            self.clear_saved_btn.pack(anchor="w", pady=(4, 0))
 
         self.error = ctk.CTkLabel(
-            box, text="", text_color="#e57368", wraplength=380, justify="left", anchor="w"
+            box, text="", text_color=("#dc2626", "#f87171"), wraplength=380, justify="left", anchor="w"
         )
-        self.error.pack(fill="x", pady=(12, 4))
+        self.error.pack(fill="x", pady=(10, 4))
 
         self.btn = ctk.CTkButton(
             box,
             text="เข้าสู่ระบบ",
             height=44,
+            corner_radius=12,
+            fg_color="#0284c7",
+            hover_color="#0369a1",
             command=self._submit,
             font=ctk.CTkFont(size=15, weight="bold"),
         )
@@ -120,34 +201,50 @@ class LoginWindow(ctk.CTkToplevel):
             box,
             text="ใช้โหมดทดสอบ (Mock — ไม่ต้องเข้าสู่ระบบ)",
             fg_color="transparent",
-            text_color="#9aa4b2",
-            hover_color="#2b2f36",
+            text_color=("#64748b", "#94a3b8"),
+            hover_color=("#e0f2fe", "#1e293b"),
             command=lambda: self._done(None, None),
         ).pack(pady=(10, 0))
 
         ctk.CTkLabel(
             box,
-            text="รหัสผ่านอยู่ในหน่วยความจำชั่วคราวเท่านั้น ไม่ถูกบันทึกลงเครื่อง",
-            text_color="#6b7380",
+            text="หากติ๊กจำรหัสผ่าน ระบบจะเข้ารหัสด้วย Windows DPAPI ผูกกับบัญชีเครื่องนี้เท่านั้น",
+            text_color=("#64748b", "#64748b"),
             font=ctk.CTkFont(size=11),
+            wraplength=390,
         ).pack(side="bottom")
 
-        if app.cfg.get("username"):
+        if saved:
+            self.user.insert(0, saved[0])
+            self.pw.insert(0, saved[1])
+        elif app.cfg.get("username"):
             self.user.insert(0, app.cfg["username"])
+
         self.bind("<Return>", lambda _e: self._submit())
         self.after(200, self._focus)
+
+    def _clear_saved(self) -> None:
+        cred_store.clear_credentials()
+        self.user.delete(0, "end")
+        self.pw.delete(0, "end")
+        self.remember_var.set(False)
+        self.clear_saved_btn.pack_forget()
+        self.error.configure(text="ล้างข้อมูลที่จำไว้เรียบร้อยแล้ว", text_color=("#0284c7", "#38bdf8"))
 
     def _focus(self) -> None:
         self.lift()
         self.focus_force()
-        (self.pw if self.user.get() else self.user).focus()
+        if self.user.get() and self.pw.get():
+            self.btn.focus()
+        else:
+            (self.pw if self.user.get() else self.user).focus()
 
     def _submit(self) -> None:
         if str(self.btn.cget("state")) == "disabled":
             return
         user, pw = self.user.get().strip(), self.pw.get()
         if not user or not pw:
-            self.error.configure(text="กรอก User ID และรหัสผ่านให้ครบ")
+            self.error.configure(text="กรอก User ID และรหัสผ่านให้ครบ", text_color=("#dc2626", "#f87171"))
             return
         self.btn.configure(state="disabled", text="กำลังตรวจสอบสิทธิ์...")
         self.error.configure(text="")
@@ -170,10 +267,17 @@ class LoginWindow(ctk.CTkToplevel):
             return
         ok, msg = self.result
         if ok:
+            if self.remember_var.get():
+                try:
+                    cred_store.save_credentials(user, pw)
+                except Exception:
+                    pass
+            else:
+                cred_store.clear_credentials()
             self._done(user, pw)
         else:
             self.btn.configure(state="normal", text="เข้าสู่ระบบ")
-            self.error.configure(text=f"เข้าสู่ระบบไม่สำเร็จ: {msg}")
+            self.error.configure(text=f"เข้าสู่ระบบไม่สำเร็จ: {msg}", text_color=("#dc2626", "#f87171"))
             self.pw.focus()
 
     def _done(self, user: str | None, pw: str | None) -> None:
@@ -353,7 +457,9 @@ class App(ctk.CTk):
 
         super().__init__()
         self.title(f"{APP_NAME} v{APP_VERSION}")
-        self.geometry("1220x820")
+        self.geometry("1280x820")
+        self.configure(fg_color=("#f1f6fb", "#0b1220"))
+        _apply_window_icon(self)
 
         self.db: Database | None = None
         self.numbers: list[str] = []
@@ -366,6 +472,8 @@ class App(ctk.CTk):
         self.scan_file: Path | None = None
         self.scanned: list[str] = []
         self.tray_label_map: dict[str, str] = {}
+        self.nav_buttons: dict[str, ctk.CTkButton] = {}
+        self.active_nav: str = "tracking"
 
         self._build()
         self._restore()
@@ -379,181 +487,331 @@ class App(ctk.CTk):
     def _fit(self) -> None:
         self.update_idletasks()
         scale = ctk.ScalingTracker.get_window_scaling(self) or 1
-        w = max(int(self.winfo_reqwidth() / scale) + 16, 1080)
-        h = max(int(self.winfo_reqheight() / scale), 740)
+        w = max(int(self.winfo_reqwidth() / scale) + 16, 1180)
+        h = max(int(self.winfo_reqheight() / scale), 760)
         w = min(w, int(self.winfo_screenwidth() / scale) - 40)
         self.geometry(f"{w}x{h}")
-        self.minsize(min(w, 1040), 680)
+        self.minsize(min(w, 1080), 680)
 
-    # ---- หน้าตา UI ---------------------------------------------------
+    # ---- หน้าตา UI (v2.2 Clean Modern Minimal + Left Sidebar) --------
 
     def _build(self) -> None:
-        self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_columnconfigure(0, weight=0)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
 
-        # 1) ส่วนหัว
-        head = ctk.CTkFrame(self, fg_color="transparent")
-        head.grid(row=0, column=0, sticky="ew", padx=PAD * 2, pady=(PAD * 2, 6))
+        # ---- แถบเมนูด้านซ้าย (Left Brand Sidebar) --------------------
+        sidebar = ctk.CTkFrame(
+            self,
+            width=232,
+            corner_radius=0,
+            fg_color=("#ffffff", "#10192b"),
+            border_width=1,
+            border_color=("#dce7f3", "#1e2d45"),
+        )
+        sidebar.grid(row=0, column=0, sticky="nsew")
+        sidebar.grid_propagate(False)
+        sidebar.grid_columnconfigure(0, weight=1)
+        sidebar.grid_rowconfigure(4, weight=1)
+
+        # โลโก้ + ชื่อโปรแกรม
+        brand = ctk.CTkFrame(sidebar, fg_color="transparent")
+        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(18, 16))
+        self._brand_logo = _load_logo_image(42)
+        if self._brand_logo is not None:
+            ctk.CTkLabel(brand, image=self._brand_logo, text="").pack(side="left", padx=(0, 10))
+        b_text = ctk.CTkFrame(brand, fg_color="transparent")
+        b_text.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(
+            b_text,
+            text="TraceFlow",
+            font=ctk.CTkFont(size=18, weight="bold"),
+            anchor="w",
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            b_text,
+            text=f"Collector v{APP_VERSION}",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#0284c7", "#38bdf8"),
+            anchor="w",
+        ).pack(anchor="w")
+
+        # หมวดที่ 1: Model Tracking
+        ctk.CTkLabel(
+            sidebar,
+            text="ดึงข้อมูลและรายงาน",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        ).grid(row=1, column=0, sticky="ew", padx=18, pady=(4, 4))
+
+        nav_group1 = ctk.CTkFrame(sidebar, fg_color="transparent")
+        nav_group1.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 14))
+        self._add_nav_btn(nav_group1, "tracking", "🔍  Model Tracking")
+
+        # หมวดที่ 2: Auto SIIX 4 โหมด (1-Click!)
+        ctk.CTkLabel(
+            sidebar,
+            text="⚡ AUTO SIIX (4 โหมด)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        ).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 4))
+
+        nav_group2 = ctk.CTkFrame(sidebar, fg_color="transparent")
+        nav_group2.grid(row=4, column=0, sticky="new", padx=12)
+        self._add_nav_btn(nav_group2, "🏭 Trace Record", "🏭  Trace Record")
+        self._add_nav_btn(nav_group2, "🔧 Rework 13 ขั้น", "🔧  Rework 13 ขั้น")
+        self._add_nav_btn(nav_group2, "🛠 Cancel SN", "🛠  Cancel SN")
+        self._add_nav_btn(nav_group2, "🔬 Trace Analysis", "🔬  Trace Analysis")
+
+        # ส่วนท้ายของ Sidebar: บัญชีผู้ใช้ + ตั้งค่า + สลับสี + อยู่บนสุดเสมอ
+        side_foot = ctk.CTkFrame(sidebar, fg_color="transparent")
+        side_foot.grid(row=5, column=0, sticky="ew", padx=12, pady=(8, 16))
+
+        self.user_btn = ctk.CTkButton(
+            side_foot,
+            text="👤 ยังไม่ได้เข้าสู่ระบบ",
+            command=self._show_login,
+            height=36,
+            corner_radius=10,
+            anchor="w",
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#0f172a", "#f1f5f9"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.user_btn.pack(fill="x", pady=(0, 8))
+
+        foot_row = ctk.CTkFrame(side_foot, fg_color="transparent")
+        foot_row.pack(fill="x", pady=(0, 8))
+        foot_row.grid_columnconfigure(0, weight=1)
+        foot_row.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkButton(
+            foot_row,
+            text="⚙ ตั้งค่า",
+            height=32,
+            corner_radius=10,
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._open_settings,
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        self.theme_btn = ctk.CTkButton(
+            foot_row,
+            text="☀ สว่าง" if self.cfg.get("appearance") == "dark" else "🌙 มืด",
+            height=32,
+            corner_radius=10,
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#334155", "#cbd5e1"),
+            command=self._toggle_theme,
+        )
+        self.theme_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+        self.ontop_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            side_foot,
+            text="📌 อยู่บนสุดเสมอ",
+            variable=self.ontop_var,
+            command=self._apply_ontop,
+            font=ctk.CTkFont(size=12),
+        ).pack(anchor="w", padx=4)
+
+        # ---- พื้นที่ทำงานด้านขวา (Main Workspace) ---------------------
+        self.tracking_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.tracking_frame.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
+        self.tracking_frame.grid_columnconfigure(0, weight=1)
+        self.tracking_frame.grid_rowconfigure(4, weight=1)
+
+        self.auto_panel = AutoSiixPanel(self, self)
+        self.auto_panel.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
+        self.auto_panel.grid_remove()
+
+        self.bind("<Escape>", lambda _e: self.auto_panel.stop_emergency())
+
+        # 1) หัวข้อหน้า Model Tracking + ปุ่มลัดโฟลเดอร์/ล้าง DB
+        head = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         head.grid_columnconfigure(0, weight=1)
 
         title_col = ctk.CTkFrame(head, fg_color="transparent")
         title_col.grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
             title_col,
-            text=f"{APP_NAME}  v{APP_VERSION}",
-            font=ctk.CTkFont(size=24, weight="bold"),
+            text="🔍 Model Tracking & รายงาน Excel",
+            font=ctk.CTkFont(size=20, weight="bold"),
         ).pack(anchor="w")
         self.mode_label = ctk.CTkLabel(
-            title_col, text="", font=ctk.CTkFont(size=12), text_color="#9aa4b2"
+            title_col, text="", font=ctk.CTkFont(size=12), text_color=("#64748b", "#94a3b8")
         )
         self.mode_label.pack(anchor="w", pady=(2, 0))
 
-        right_btns = ctk.CTkFrame(head, fg_color="transparent")
-        right_btns.grid(row=0, column=1, sticky="e")
+        head_btns = ctk.CTkFrame(head, fg_color="transparent")
+        head_btns.grid(row=0, column=1, sticky="e")
         ctk.CTkButton(
-            right_btns,
-            text="⚙ ตั้งค่า",
-            width=90,
-            height=32,
-            fg_color="transparent",
-            border_width=1,
-            command=self._open_settings,
-        ).pack(side="left", padx=(0, 6))
-        self.theme_btn = ctk.CTkButton(
-            right_btns,
-            text="☀ สว่าง" if self.cfg.get("appearance") == "dark" else "🌙 มืด",
-            width=84,
-            height=32,
-            fg_color="transparent",
-            border_width=1,
-            command=self._toggle_theme,
-        )
-        self.theme_btn.pack(side="left", padx=(0, 6))
-        self.user_btn = ctk.CTkButton(
-            right_btns,
-            text="ยังไม่ได้เข้าสู่ระบบ",
-            command=self._show_login,
-            height=32,
-            fg_color="transparent",
-            border_width=1,
-        )
-        self.user_btn.pack(side="left")
-
-        # แถบสลับโหมดหลัก: Model Tracking | Auto SIIX (4 โหมด)
-        nav_bar = ctk.CTkFrame(self, fg_color="transparent")
-        nav_bar.grid(row=1, column=0, sticky="ew", padx=PAD * 2, pady=(0, 8))
-        self.main_view_switch = ctk.CTkSegmentedButton(
-            nav_bar,
-            values=["🔍 Model Tracking", "⚡ Auto SIIX (4 โหมด)"],
-            command=self._switch_main_view,
+            head_btns,
+            text="📂 เปิดโฟลเดอร์",
+            command=self._open_folder,
             height=34,
-            font=ctk.CTkFont(size=13, weight="bold"),
-        )
-        self.main_view_switch.set("🔍 Model Tracking")
-        self.main_view_switch.pack(side="left")
-        ctk.CTkLabel(
-            nav_bar,
-            text="กด Esc หยุดฉุกเฉินทันทีในโหมด Auto SIIX",
-            font=ctk.CTkFont(size=11),
-            text_color="#8a94a6",
-        ).pack(side="right")
+            width=120,
+            corner_radius=10,
+            fg_color=("#ffffff", "#131e33"),
+            hover_color=("#e0f2fe", "#1e2e49"),
+            text_color=("#0f172a", "#f1f5f9"),
+            border_width=1,
+            border_color=("#dce7f3", "#22324d"),
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            head_btns,
+            text="🗑 ล้าง database",
+            command=self._clear_data,
+            height=34,
+            width=122,
+            corner_radius=10,
+            fg_color=("#fef2f2", "#2b141a"),
+            hover_color=("#fee2e2", "#3b1720"),
+            text_color=("#dc2626", "#f87171"),
+            border_width=1,
+            border_color=("#fecaca", "#5b1e28"),
+        ).pack(side="left")
 
-        # Container สำหรับโหมด Model Tracking
-        self.tracking_frame = ctk.CTkFrame(self, fg_color="transparent")
-        self.tracking_frame.grid(row=2, column=0, sticky="nsew")
-        self.tracking_frame.grid_columnconfigure(0, weight=1)
-        self.tracking_frame.grid_rowconfigure(3, weight=1)
-
-        # Container สำหรับโหมด Auto SIIX (ซ่อนไว้ก่อน)
-        self.auto_panel = AutoSiixPanel(self, self)
-        self.auto_panel.grid(row=2, column=0, sticky="nsew", padx=PAD * 2, pady=(0, PAD * 2))
-        self.auto_panel.grid_remove()
-
-        self.bind("<Escape>", lambda _e: self.auto_panel.stop_emergency())
-
-        # 2) แถบ KPI Dashboard สดในแอป
+        # 2) แถบ KPI Dashboard สดในแอป (ขอบสีด้านบนสไตล์ Modern Minimal)
         kpi_bar = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
-        kpi_bar.grid(row=0, column=0, sticky="ew", padx=PAD * 2, pady=(0, 8))
+        kpi_bar.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         for col in range(4):
             kpi_bar.grid_columnconfigure(col, weight=1, uniform="kpi")
 
         self.kpi_cards: dict[str, tuple[ctk.CTkLabel, ctk.CTkLabel]] = {}
         kpi_defs = [
-            ("serials", "Serial ในชุด", "0", "พร้อมโหลดไฟล์หรือสแกน", "#3b82f6"),
-            ("fpy", "First Pass Yield", "-", "อัตราผ่านรอบแรก", "#2fa572"),
-            ("fail", "Serial ที่เคย Fail", "0", "ต้องตรวจสอบ / ค้นซ้ำ", "#e57368"),
+            ("serials", "Serial ในชุด", "0", "พร้อมโหลดไฟล์หรือสแกน", "#0284c7"),
+            ("fpy", "First Pass Yield", "-", "อัตราผ่านรอบแรก", "#10b981"),
+            ("fail", "Serial ที่เคย Fail", "0", "ต้องตรวจสอบ / ค้นซ้ำ", "#ef4444"),
             ("alerts", "Tracking ไม่ตรง / ไม่พบ", "0", "ตรวจจับหลุดชุดอัตโนมัติ", "#f59e0b"),
         ]
         for idx, (key, title, val, sub, accent) in enumerate(kpi_defs):
-            card = ctk.CTkFrame(kpi_bar, corner_radius=10)
-            card.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 6, 0))
-            ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=12), text_color="#9aa4b2").pack(
-                anchor="w", padx=12, pady=(8, 0)
+            card = ctk.CTkFrame(
+                kpi_bar,
+                corner_radius=14,
+                fg_color=("#ffffff", "#131e33"),
+                border_width=1,
+                border_color=("#dce7f3", "#22324d"),
             )
-            v_lbl = ctk.CTkLabel(card, text=val, font=ctk.CTkFont(size=22, weight="bold"), text_color=accent)
-            v_lbl.pack(anchor="w", padx=12)
-            s_lbl = ctk.CTkLabel(card, text=sub, font=ctk.CTkFont(size=11), text_color="#8a94a6")
-            s_lbl.pack(anchor="w", padx=12, pady=(0, 8))
+            card.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 8, 0))
+            ctk.CTkFrame(card, height=4, corner_radius=4, fg_color=accent).pack(fill="x", padx=12, pady=(8, 0))
+            ctk.CTkLabel(
+                card, text=title, font=ctk.CTkFont(size=12, weight="bold"), text_color=("#64748b", "#94a3b8")
+            ).pack(anchor="w", padx=14, pady=(6, 0))
+            v_lbl = ctk.CTkLabel(card, text=val, font=ctk.CTkFont(size=24, weight="bold"), text_color=accent)
+            v_lbl.pack(anchor="w", padx=14)
+            s_lbl = ctk.CTkLabel(card, text=sub, font=ctk.CTkFont(size=11), text_color=("#64748b", "#94a3b8"))
+            s_lbl.pack(anchor="w", padx=14, pady=(0, 10))
             self.kpi_cards[key] = (v_lbl, s_lbl)
 
         # 3) กล่องตั้งค่าอินพุตและตัวเลือก
-        box = ctk.CTkFrame(self.tracking_frame, corner_radius=12)
-        box.grid(row=1, column=0, sticky="ew", padx=PAD * 2)
+        box = ctk.CTkFrame(
+            self.tracking_frame,
+            corner_radius=16,
+            fg_color=("#ffffff", "#131e33"),
+            border_width=1,
+            border_color=("#dce7f3", "#22324d"),
+        )
+        box.grid(row=2, column=0, sticky="ew")
         box.grid_columnconfigure(1, weight=1)
 
         # แถวไฟล์ .txt + เลือกไฟล์ + วางเลข
-        ctk.CTkLabel(box, text="ไฟล์ .txt", width=130, anchor="w").grid(
-            row=0, column=0, sticky="w", padx=(PAD, 0), pady=(PAD, 0)
+        ctk.CTkLabel(box, text="ไฟล์ .txt", width=124, anchor="w", font=ctk.CTkFont(weight="bold")).grid(
+            row=0, column=0, sticky="w", padx=(14, 0), pady=(14, 0)
         )
-        self.txt_entry = ctk.CTkEntry(box, placeholder_text="ยังไม่ได้เลือกไฟล์ .txt")
-        self.txt_entry.grid(row=0, column=1, sticky="ew", padx=8, pady=(PAD, 0))
+        self.txt_entry = ctk.CTkEntry(box, corner_radius=10, placeholder_text="ยังไม่ได้เลือกไฟล์ .txt")
+        self.txt_entry.grid(row=0, column=1, sticky="ew", padx=8, pady=(14, 0))
         txt_btns = ctk.CTkFrame(box, fg_color="transparent")
-        txt_btns.grid(row=0, column=2, padx=(0, PAD), pady=(PAD, 0))
-        ctk.CTkButton(txt_btns, text="เลือกไฟล์", width=92, command=self._browse_txt).pack(side="left", padx=(0, 6))
+        txt_btns.grid(row=0, column=2, padx=(0, 14), pady=(14, 0))
         ctk.CTkButton(
-            txt_btns, text="วางเลข", width=74, fg_color="transparent", border_width=1, command=self._open_paste
+            txt_btns, text="เลือกไฟล์", width=92, corner_radius=10, fg_color="#0284c7", hover_color="#0369a1", command=self._browse_txt
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            txt_btns,
+            text="วางเลข",
+            width=74,
+            corner_radius=10,
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#0f172a", "#f1f5f9"),
+            command=self._open_paste,
         ).pack(side="left")
 
         # แถวสแกนบาร์โค้ด + Undo + เริ่มชุดใหม่
-        ctk.CTkLabel(box, text="หรือสแกน", width=130, anchor="w").grid(
-            row=1, column=0, sticky="w", padx=(PAD, 0), pady=(6, 0)
+        ctk.CTkLabel(box, text="หรือสแกน", width=124, anchor="w", font=ctk.CTkFont(weight="bold")).grid(
+            row=1, column=0, sticky="w", padx=(14, 0), pady=(8, 0)
         )
         self.scan_entry = ctk.CTkEntry(
-            box, placeholder_text="คลิกช่องนี้แล้วยิงบาร์โค้ด (Enter) — เก็บลง <โฟลเดอร์ปลายทาง>/Scan/<วันที่>"
+            box,
+            corner_radius=10,
+            placeholder_text="คลิกช่องนี้แล้วยิงบาร์โค้ด (Enter) — เก็บลง <โฟลเดอร์ปลายทาง>/Scan/<วันที่>",
         )
-        self.scan_entry.grid(row=1, column=1, sticky="ew", padx=8, pady=(6, 0))
+        self.scan_entry.grid(row=1, column=1, sticky="ew", padx=8, pady=(8, 0))
         self.scan_entry.bind("<Return>", self._scan)
         scan_btns = ctk.CTkFrame(box, fg_color="transparent")
-        scan_btns.grid(row=1, column=2, padx=(0, PAD), pady=(6, 0))
+        scan_btns.grid(row=1, column=2, padx=(0, 14), pady=(8, 0))
         ctk.CTkButton(
-            scan_btns, text="Undo ล่าสุด", width=86, fg_color="transparent", border_width=1, command=self._undo_scan
+            scan_btns,
+            text="Undo ล่าสุด",
+            width=88,
+            corner_radius=10,
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#0f172a", "#f1f5f9"),
+            command=self._undo_scan,
         ).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(scan_btns, text="ชุดใหม่", width=80, command=self._new_scan).pack(side="left")
+        ctk.CTkButton(
+            scan_btns, text="ชุดใหม่", width=78, corner_radius=10, fg_color="#0284c7", hover_color="#0369a1", command=self._new_scan
+        ).pack(side="left")
 
         # แถวโฟลเดอร์ปลายทาง
-        ctk.CTkLabel(box, text="โฟลเดอร์ปลายทาง", width=130, anchor="w").grid(
-            row=2, column=0, sticky="w", padx=(PAD, 0), pady=(6, 0)
+        ctk.CTkLabel(box, text="โฟลเดอร์ปลายทาง", width=124, anchor="w", font=ctk.CTkFont(weight="bold")).grid(
+            row=2, column=0, sticky="w", padx=(14, 0), pady=(8, 0)
         )
-        self.folder_entry = ctk.CTkEntry(box, placeholder_text="เลือกโฟลเดอร์สำหรับเก็บ tracking.db และ Excel")
-        self.folder_entry.grid(row=2, column=1, sticky="ew", padx=8, pady=(6, 0))
-        ctk.CTkButton(box, text="เลือกโฟลเดอร์", width=172, command=self._browse_folder).grid(
-            row=2, column=2, padx=(0, PAD), pady=(6, 0)
+        self.folder_entry = ctk.CTkEntry(
+            box, corner_radius=10, placeholder_text="เลือกโฟลเดอร์สำหรับเก็บ tracking.db และ Excel"
         )
+        self.folder_entry.grid(row=2, column=1, sticky="ew", padx=8, pady=(8, 0))
+        ctk.CTkButton(
+            box,
+            text="เลือกโฟลเดอร์",
+            width=172,
+            corner_radius=10,
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#0f172a", "#f1f5f9"),
+            command=self._browse_folder,
+        ).grid(row=2, column=2, padx=(0, 14), pady=(8, 0))
 
-        # แถวช่องค้นหา + โหมดค้นซ้ำ
+        # แถวช่องค้นหา + โหมดค้นซ้ำ + Headless
         row3 = ctk.CTkFrame(box, fg_color="transparent")
-        row3.grid(row=3, column=0, columnspan=3, sticky="ew", padx=PAD, pady=(8, 0))
-        ctk.CTkLabel(row3, text="ใส่เลขลงช่อง", width=130, anchor="w").pack(side="left")
+        row3.grid(row=3, column=0, columnspan=3, sticky="ew", padx=14, pady=(10, 0))
+        ctk.CTkLabel(row3, text="ใส่เลขลงช่อง", width=124, anchor="w", font=ctk.CTkFont(weight="bold")).pack(side="left")
         self.field_switch = ctk.CTkSegmentedButton(
-            row3, values=list(FIELD_NAMES.values()), command=lambda _v: self._save_cfg()
+            row3,
+            values=list(FIELD_NAMES.values()),
+            selected_color="#0284c7",
+            selected_hover_color="#0369a1",
+            command=lambda _v: self._save_cfg(),
         )
         self.field_switch.pack(side="left", padx=8)
 
-        ctk.CTkLabel(row3, text="โหมดค้นซ้ำ").pack(side="left", padx=(16, 6))
+        ctk.CTkLabel(row3, text="โหมดค้นซ้ำ").pack(side="left", padx=(14, 6))
         self.research_menu = ctk.CTkOptionMenu(
             row3,
             values=list(RESEARCH_MODES.values()),
-            width=210,
+            width=205,
+            corner_radius=10,
+            fg_color=("#f1f6fb", "#19263d"),
+            button_color="#0284c7",
+            button_hover_color="#0369a1",
+            text_color=("#0f172a", "#f1f5f9"),
             command=self._on_research_mode_change,
         )
         self.research_menu.pack(side="left")
@@ -565,42 +823,55 @@ class App(ctk.CTk):
             variable=self.headless_var,
             command=self._on_headless_toggle,
         )
-        self.headless_chk.pack(side="left", padx=(16, 0))
+        self.headless_chk.pack(side="left", padx=(14, 0))
 
         # แถวโหมด + ถาด + เจาะดู PROCESS
         opts = ctk.CTkFrame(box, fg_color="transparent")
-        opts.grid(row=4, column=0, columnspan=3, sticky="w", padx=PAD, pady=(8, PAD))
-        ctk.CTkLabel(opts, text="โหมด", width=130, anchor="w").pack(side="left")
+        opts.grid(row=4, column=0, columnspan=3, sticky="w", padx=14, pady=(10, 14))
+        ctk.CTkLabel(opts, text="โหมด", width=124, anchor="w", font=ctk.CTkFont(weight="bold")).pack(side="left")
         self.mode_switch = ctk.CTkSegmentedButton(
-            opts, values=list(MODE_NAMES.values()), command=self._set_mode
+            opts,
+            values=list(MODE_NAMES.values()),
+            selected_color="#0284c7",
+            selected_hover_color="#0369a1",
+            command=self._set_mode,
         )
         self.mode_switch.pack(side="left", padx=8)
 
-        ctk.CTkLabel(opts, text="ถาด").pack(side="left", padx=(16, 0))
+        ctk.CTkLabel(opts, text="ถาด").pack(side="left", padx=(14, 0))
         self.tray_holder = ctk.CTkFrame(opts, fg_color="transparent")
         self.tray_holder.pack(side="left", padx=8)
         self.tray_switch: ctk.CTkSegmentedButton | None = None
         self._rebuild_tray_switch()
 
-        ctk.CTkLabel(opts, text="เจาะดู PROCESS").pack(side="left", padx=(16, 0))
+        ctk.CTkLabel(opts, text="เจาะดู PROCESS").pack(side="left", padx=(14, 0))
         self.process_menu = ctk.CTkOptionMenu(
-            opts, values=[ALL_PROCESS], width=210, command=lambda _v: self._save_cfg()
+            opts,
+            values=[ALL_PROCESS],
+            width=195,
+            corner_radius=10,
+            fg_color=("#f1f6fb", "#19263d"),
+            button_color="#0284c7",
+            button_hover_color="#0369a1",
+            text_color=("#0f172a", "#f1f5f9"),
+            command=lambda _v: self._save_cfg(),
         )
         self.process_menu.pack(side="left", padx=8)
 
         # 4) แถบปุ่มหลัก
         actions = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
-        actions.grid(row=2, column=0, sticky="ew", padx=PAD * 2, pady=10)
+        actions.grid(row=3, column=0, sticky="ew", pady=10)
 
         self.btn_run = ctk.CTkButton(
             actions,
             text="▶ เริ่มค้นหา",
             command=self._start,
             height=42,
-            width=165,
+            width=160,
+            corner_radius=12,
             font=ctk.CTkFont(size=15, weight="bold"),
-            fg_color="#2fa572",
-            hover_color="#268a5f",
+            fg_color="#10b981",
+            hover_color="#059669",
         )
         self.btn_run.pack(side="left", padx=(0, 8))
 
@@ -610,118 +881,192 @@ class App(ctk.CTk):
             command=self._stop,
             height=42,
             width=92,
+            corner_radius=12,
             state="disabled",
-            fg_color="#c0392b",
-            hover_color="#96281b",
+            fg_color="#ef4444",
+            hover_color="#dc2626",
         )
-        self.btn_stop.pack(side="left", padx=(0, 12))
+        self.btn_stop.pack(side="left", padx=(0, 14))
 
         self.btn_export = ctk.CTkButton(
             actions,
-            text="ส่งออก Excel",
+            text="📊 ส่งออก Excel",
             height=42,
-            width=130,
+            width=142,
+            corner_radius=12,
+            fg_color="#0284c7",
+            hover_color="#0369a1",
+            font=ctk.CTkFont(weight="bold"),
             command=lambda: self._export(self.export_scope.get()),
         )
-        self.btn_export.pack(side="left", padx=(0, 4))
+        self.btn_export.pack(side="left", padx=(0, 6))
 
-        self.export_scope = ctk.CTkOptionMenu(actions, values=EXPORT_SCOPES, height=42, width=175)
+        self.export_scope = ctk.CTkOptionMenu(
+            actions,
+            values=EXPORT_SCOPES,
+            height=42,
+            width=175,
+            corner_radius=12,
+            fg_color=("#ffffff", "#131e33"),
+            button_color="#0284c7",
+            button_hover_color="#0369a1",
+            text_color=("#0f172a", "#f1f5f9"),
+        )
         self.export_scope.pack(side="left", padx=(0, 6))
 
         ctk.CTkButton(
             actions,
             text="ส่งออก CSV",
             height=42,
-            width=100,
-            fg_color="transparent",
+            width=102,
+            corner_radius=12,
+            fg_color=("#ffffff", "#131e33"),
+            hover_color=("#e0f2fe", "#1e2e49"),
+            text_color=("#0f172a", "#f1f5f9"),
             border_width=1,
+            border_color=("#dce7f3", "#22324d"),
             command=lambda: self._export_csv(self.export_scope.get()),
         ).pack(side="left")
 
-        ctk.CTkButton(
-            actions,
-            text="เปิดโฟลเดอร์",
-            command=self._open_folder,
-            height=42,
-            width=110,
-            fg_color="transparent",
-            border_width=1,
-        ).pack(side="right")
-
-        ctk.CTkButton(
-            actions,
-            text="ล้าง database",
-            command=self._clear_data,
-            height=42,
-            width=116,
-            fg_color="transparent",
-            border_width=1,
-            border_color="#c0392b",
-            text_color="#e57368",
-            hover_color="#3a1f1d",
-        ).pack(side="right", padx=8)
-
         # 5) แผงกลาง: รายการ Serial + บันทึกการทำงาน (แยกสี)
         mid = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
-        mid.grid(row=3, column=0, sticky="nsew", padx=PAD * 2)
-        mid.grid_columnconfigure(0, weight=2, uniform="m")
-        mid.grid_columnconfigure(1, weight=3, uniform="m")
-        mid.grid_rowconfigure(1, weight=1)
+        mid.grid(row=4, column=0, sticky="nsew")
+        mid.grid_columnconfigure(0, weight=5, uniform="m")
+        mid.grid_columnconfigure(1, weight=7, uniform="m")
+        mid.grid_rowconfigure(0, weight=1)
 
-        head_left = ctk.CTkFrame(mid, fg_color="transparent")
-        head_left.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        left_card = ctk.CTkFrame(
+            mid,
+            corner_radius=16,
+            fg_color=("#ffffff", "#131e33"),
+            border_width=1,
+            border_color=("#dce7f3", "#22324d"),
+        )
+        left_card.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        left_card.grid_columnconfigure(0, weight=1)
+        left_card.grid_rowconfigure(1, weight=1)
+
+        head_left = ctk.CTkFrame(left_card, fg_color="transparent")
+        head_left.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
         self.count_label = ctk.CTkLabel(
             head_left, text="เลขที่อ่านได้", anchor="w", font=ctk.CTkFont(size=14, weight="bold")
         )
         self.count_label.pack(side="left")
         ctk.CTkButton(
-            head_left, text="โหลดใหม่", command=self._load_numbers, width=76, height=26, fg_color="transparent", border_width=1
-        ).pack(side="right")
-
-        head_right = ctk.CTkFrame(mid, fg_color="transparent")
-        head_right.grid(row=0, column=1, sticky="ew", padx=(PAD, 0), pady=(0, 6))
-        ctk.CTkLabel(head_right, text="บันทึกการทำงาน", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
-        ctk.CTkButton(
-            head_right,
-            text="ล้าง Log",
-            width=72,
-            height=26,
-            fg_color="transparent",
-            border_width=1,
-            command=lambda: self.log_box.delete("1.0", "end"),
+            head_left,
+            text="↻ โหลดใหม่",
+            command=self._load_numbers,
+            width=84,
+            height=28,
+            corner_radius=8,
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#334155", "#cbd5e1"),
         ).pack(side="right")
 
         self.list_box = ctk.CTkTextbox(
-            mid, corner_radius=10, wrap="none", font=ctk.CTkFont(family="Consolas", size=13)
+            left_card,
+            corner_radius=12,
+            wrap="none",
+            fg_color=("#f8fbff", "#0e1728"),
+            font=ctk.CTkFont(family="Consolas", size=12.5),
         )
-        self.list_box.grid(row=1, column=0, sticky="nsew")
+        self.list_box.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 14))
+
+        right_card = ctk.CTkFrame(
+            mid,
+            corner_radius=16,
+            fg_color=("#ffffff", "#131e33"),
+            border_width=1,
+            border_color=("#dce7f3", "#22324d"),
+        )
+        right_card.grid(row=0, column=1, sticky="nsew")
+        right_card.grid_columnconfigure(0, weight=1)
+        right_card.grid_rowconfigure(1, weight=1)
+
+        head_right = ctk.CTkFrame(right_card, fg_color="transparent")
+        head_right.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
+        ctk.CTkLabel(
+            head_right, text="บันทึกการทำงานแบบเรียลไทม์", font=ctk.CTkFont(size=14, weight="bold")
+        ).pack(side="left")
+        ctk.CTkButton(
+            head_right,
+            text="ล้าง Log",
+            width=74,
+            height=28,
+            corner_radius=8,
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#334155", "#cbd5e1"),
+            command=lambda: self.log_box.delete("1.0", "end"),
+        ).pack(side="right")
 
         self.log_box = ctk.CTkTextbox(
-            mid, corner_radius=10, font=ctk.CTkFont(family="Consolas", size=13)
+            right_card,
+            corner_radius=12,
+            fg_color="#0c1424",
+            text_color="#e2e8f0",
+            font=ctk.CTkFont(family="Consolas", size=12.5),
         )
-        self.log_box.grid(row=1, column=1, sticky="nsew", padx=(PAD, 0))
-        # ตั้งค่าแท็กสีสำหรับ log
+        self.log_box.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 10))
         self.log_box._textbox.tag_config("ok", foreground="#4ade80")
         self.log_box._textbox.tag_config("warn", foreground="#fbbf24")
         self.log_box._textbox.tag_config("err", foreground="#f87171")
 
-        # 6) แถบสถานะด้านล่าง
-        foot = ctk.CTkFrame(self.tracking_frame, fg_color="transparent")
-        foot.grid(row=4, column=0, sticky="ew", padx=PAD * 2, pady=(10, PAD * 2))
+        # 6) แถบสถานะด้านล่างในการ์ดขวา
+        foot = ctk.CTkFrame(right_card, fg_color="transparent")
+        foot.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 14))
         foot.grid_columnconfigure(0, weight=1)
-        self.progress = ctk.CTkProgressBar(foot)
+        self.progress = ctk.CTkProgressBar(foot, progress_color="#0284c7", height=8, corner_radius=99)
         self.progress.set(0)
-        self.progress.grid(row=0, column=0, sticky="ew", padx=(0, PAD))
-        self.status = ctk.CTkLabel(foot, text="พร้อมใช้งาน", text_color="#9aa4b2")
+        self.progress.grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        self.status = ctk.CTkLabel(foot, text="พร้อมใช้งาน", text_color=("#64748b", "#94a3b8"), font=ctk.CTkFont(size=12))
         self.status.grid(row=0, column=1, sticky="e")
 
-    def _switch_main_view(self, view: str) -> None:
-        if "Auto SIIX" in view:
-            self.tracking_frame.grid_remove()
-            self.auto_panel.grid()
-        else:
+        self._switch_nav("tracking")
+
+    def _add_nav_btn(self, parent, key: str, label: str) -> None:
+        btn = ctk.CTkButton(
+            parent,
+            text=label,
+            height=38,
+            corner_radius=12,
+            anchor="w",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color="transparent",
+            hover_color=("#e0f2fe", "#1a2b44"),
+            text_color=("#475569", "#94a3b8"),
+            command=lambda k=key: self._switch_nav(k),
+        )
+        btn.pack(fill="x", pady=2)
+        self.nav_buttons[key] = btn
+
+    def _switch_nav(self, key: str) -> None:
+        self.active_nav = key
+        for k, btn in self.nav_buttons.items():
+            if k == key:
+                btn.configure(
+                    fg_color=("#e0f2fe", "#173252"),
+                    text_color=("#0369a1", "#38bdf8"),
+                )
+            else:
+                btn.configure(
+                    fg_color="transparent",
+                    text_color=("#475569", "#94a3b8"),
+                )
+        if key == "tracking":
             self.auto_panel.grid_remove()
             self.tracking_frame.grid()
+        else:
+            self.tracking_frame.grid_remove()
+            self.auto_panel.select_mode(key)
+            self.auto_panel.grid()
+
+    def _apply_ontop(self) -> None:
+        try:
+            self.attributes("-topmost", bool(self.ontop_var.get()))
+        except Exception:
+            pass
 
     # ---- ตัวช่วยจัดการถาด / ธีม / ตั้งค่า -----------------------------
 
@@ -733,6 +1078,8 @@ class App(ctk.CTk):
         self.tray_switch = ctk.CTkSegmentedButton(
             self.tray_holder,
             values=list(self.tray_label_map.values()),
+            selected_color="#0284c7",
+            selected_hover_color="#0369a1",
             command=self._on_tray_change,
         )
         self.tray_switch.pack(side="left")
@@ -762,7 +1109,7 @@ class App(ctk.CTk):
             fetcher.save_config(self.folder_entry.get().strip(), self.site_cfg)
 
     def _toggle_theme(self) -> None:
-        new_mode = "light" if self.cfg.get("appearance", "dark") == "dark" else "dark"
+        new_mode = "dark" if self.cfg.get("appearance", "light") == "light" else "light"
         self.cfg["appearance"] = new_mode
         ctk.set_appearance_mode(new_mode)
         self.theme_btn.configure(text="☀ สว่าง" if new_mode == "dark" else "🌙 มืด")
@@ -976,10 +1323,11 @@ class App(ctk.CTk):
         if user:
             self.cfg["username"] = user
             config.save(self.cfg)
-            self.user_btn.configure(text=f"👤 {user} · เปลี่ยนผู้ใช้")
+            short = user if len(user) <= 13 else user[:12] + "…"
+            self.user_btn.configure(text=f"👤 {short} · เปลี่ยน")
             self._log(f"เข้าสู่ระบบแล้ว: {user}", level="ok")
         else:
-            self.user_btn.configure(text="โหมดทดสอบ · เข้าสู่ระบบ")
+            self.user_btn.configure(text="🧪 โหมดทดสอบ · ล็อกอิน")
             if self.site_cfg:
                 self._set_mode(MODE_NAMES["mock"])
         self.deiconify()

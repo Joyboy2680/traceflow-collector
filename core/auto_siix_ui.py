@@ -81,41 +81,82 @@ class AutoSiixPanel(ctk.CTkFrame):
 
     # ---- สร้างหน้าตา UI ----------------------------------------------
 
+    MODE_META = {
+        "🏭 Trace Record": (
+            "🏭 Production — Trace Record",
+            "ยิง Tracking → คิวหลายไฟล์ .txt → ยืนยัน Manual S/N → รอบ 2 อัตโนมัติ → ตรวจซ้ำ Excel ชีทละ MODEL",
+        ),
+        "🔧 Rework 13 ขั้น": (
+            "🔧 Production — Rework 13 ขั้น",
+            "Analyze Fail Before Process → Create Rework (36 อาการ) → Reload Data → กดดินสอ Pass ครบทุกแถว",
+        ),
+        "🛠 Cancel SN": (
+            "🛠 Engineer — Cancel SN",
+            "Single / Cascade · Already Cancelled → ลอง Process ถัดไปอัตโนมัติ · ส่งออก cancel_result_*.csv",
+        ),
+        "🔬 Trace Analysis": (
+            "🔬 Engineer — Trace Analysis",
+            "ค้นหา 180 วัน → กดดินสอ → ตรวจ Serial ใน Popup ตรงเป๊ะ → Update · ส่งออก analysis_result_*.csv",
+        ),
+    }
+
     def _build(self) -> None:
         self.grid_columnconfigure(0, weight=5, uniform="auto")
         self.grid_columnconfigure(1, weight=6, uniform="auto")
         self.grid_rowconfigure(1, weight=1)
 
-        # แถบเลือกโหมดย่อย 4 โหมด + ปุ่ม Always on top
+        # หัวข้อโหมดปัจจุบัน + ป้าย Esc หยุดฉุกเฉิน + สถานะ
         top = ctk.CTkFrame(self, fg_color="transparent")
-        top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        top.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 12))
+        top.grid_columnconfigure(0, weight=1)
 
-        self.mode_seg = ctk.CTkSegmentedButton(
-            top,
-            values=[
-                "🏭 Trace Record",
-                "🔧 Rework 13 ขั้น",
-                "🛠 Cancel SN",
-                "🔬 Trace Analysis",
-            ],
-            command=self._switch_subtab,
+        title_col = ctk.CTkFrame(top, fg_color="transparent")
+        title_col.grid(row=0, column=0, sticky="w")
+        self.mode_title_lbl = ctk.CTkLabel(
+            title_col,
+            text=self.MODE_META["🏭 Trace Record"][0],
+            font=ctk.CTkFont(size=20, weight="bold"),
         )
-        self.mode_seg.set("🏭 Trace Record")
-        self.mode_seg.pack(side="left")
+        self.mode_title_lbl.pack(anchor="w")
+        self.mode_sub_lbl = ctk.CTkLabel(
+            title_col,
+            text=self.MODE_META["🏭 Trace Record"][1],
+            font=ctk.CTkFont(size=12),
+            text_color=("#64748b", "#94a3b8"),
+        )
+        self.mode_sub_lbl.pack(anchor="w", pady=(2, 0))
 
-        self.ontop_var = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(
-            top,
-            text="📌 อยู่บนสุดเสมอ",
-            variable=self.ontop_var,
-            command=self._apply_ontop,
-        ).pack(side="right", padx=(10, 0))
+        right_meta = ctk.CTkFrame(top, fg_color="transparent")
+        right_meta.grid(row=0, column=1, sticky="e")
 
-        self.status_lbl = ctk.CTkLabel(top, text="● พร้อมใช้งาน", text_color="#4ade80", font=ctk.CTkFont(weight="bold"))
-        self.status_lbl.pack(side="right", padx=12)
+        self.status_lbl = ctk.CTkLabel(
+            right_meta,
+            text="● พร้อมใช้งาน",
+            text_color=("#059669", "#4ade80"),
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.status_lbl.pack(side="left", padx=(0, 10))
 
-        # ฝั่งซ้าย: Container ของ 4 แท็บงาน
-        self.left_host = ctk.CTkFrame(self, fg_color="transparent")
+        esc_pill = ctk.CTkLabel(
+            right_meta,
+            text="กด Esc หยุดฉุกเฉินทันที",
+            fg_color=("#fee2e2", "#3b1720"),
+            text_color=("#dc2626", "#f87171"),
+            corner_radius=99,
+            padx=12,
+            pady=4,
+            font=ctk.CTkFont(size=11, weight="bold"),
+        )
+        esc_pill.pack(side="left")
+
+        # ฝั่งซ้าย: การ์ดฟอร์มของโหมดที่เลือกจาก Sidebar
+        self.left_host = ctk.CTkFrame(
+            self,
+            corner_radius=16,
+            fg_color=("#ffffff", "#131e33"),
+            border_width=1,
+            border_color=("#dce7f3", "#22324d"),
+        )
         self.left_host.grid(row=1, column=0, sticky="nsew", padx=(0, PAD))
         self.left_host.grid_columnconfigure(0, weight=1)
         self.left_host.grid_rowconfigure(0, weight=1)
@@ -126,45 +167,70 @@ class AutoSiixPanel(ctk.CTkFrame):
         self._build_cancel_tab()
         self._build_analysis_tab()
 
-        # ฝั่งขวา: บันทึกการทำงานร่วม (แยกสีเหมือน AutoSIIXTool v40)
-        right = ctk.CTkFrame(self, corner_radius=12)
+        # ฝั่งขวา: บันทึกการทำงานร่วม (โทนคอนโซลเข้มคมชัดทั้งโหมดสว่างและมืด)
+        right = ctk.CTkFrame(
+            self,
+            corner_radius=16,
+            fg_color=("#ffffff", "#131e33"),
+            border_width=1,
+            border_color=("#dce7f3", "#22324d"),
+        )
         right.grid(row=1, column=1, sticky="nsew")
         right.grid_columnconfigure(0, weight=1)
         right.grid_rowconfigure(1, weight=1)
 
         rhead = ctk.CTkFrame(right, fg_color="transparent")
-        rhead.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
-        ctk.CTkLabel(rhead, text="บันทึกการทำงาน (Auto SIIX)", font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
-        self.progress_lbl = ctk.CTkLabel(rhead, text="", text_color="#79c0ff", font=ctk.CTkFont(size=12))
-        self.progress_lbl.pack(side="left", padx=12)
+        rhead.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
+        ctk.CTkLabel(
+            rhead, text="บันทึกการทำงาน Auto SIIX", font=ctk.CTkFont(size=14, weight="bold")
+        ).pack(side="left")
+        self.progress_lbl = ctk.CTkLabel(
+            rhead, text="", text_color=("#0284c7", "#38bdf8"), font=ctk.CTkFont(size=12, weight="bold")
+        )
+        self.progress_lbl.pack(side="left", padx=10)
         ctk.CTkButton(
-            rhead, text="ล้าง Log", width=72, height=26, fg_color="transparent", border_width=1,
+            rhead,
+            text="ล้าง Log",
+            width=74,
+            height=28,
+            corner_radius=8,
+            fg_color=("#f1f6fb", "#19263d"),
+            hover_color=("#e0f2fe", "#223452"),
+            text_color=("#334155", "#cbd5e1"),
             command=lambda: self.log_box.delete("1.0", "end"),
         ).pack(side="right")
 
-        self.log_box = ctk.CTkTextbox(right, corner_radius=10, font=ctk.CTkFont(family="Consolas", size=12))
-        self.log_box.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 8))
-        self.log_box._textbox.tag_config("ok", foreground="#7ee787")
-        self.log_box._textbox.tag_config("bad", foreground="#ff7b72")
-        self.log_box._textbox.tag_config("warn", foreground="#e3b341")
-        self.log_box._textbox.tag_config("head", foreground="#79c0ff")
+        self.log_box = ctk.CTkTextbox(
+            right,
+            corner_radius=12,
+            fg_color="#0c1424",
+            text_color="#e2e8f0",
+            font=ctk.CTkFont(family="Consolas", size=12),
+        )
+        self.log_box.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 10))
+        self.log_box._textbox.tag_config("ok", foreground="#4ade80")
+        self.log_box._textbox.tag_config("bad", foreground="#f87171")
+        self.log_box._textbox.tag_config("warn", foreground="#fbbf24")
+        self.log_box._textbox.tag_config("head", foreground="#38bdf8")
 
-        self.progress = ctk.CTkProgressBar(right)
+        self.progress = ctk.CTkProgressBar(right, progress_color="#0284c7", height=8, corner_radius=99)
         self.progress.set(0)
-        self.progress.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
+        self.progress.grid(row=2, column=0, sticky="ew", padx=14, pady=(0, 14))
 
-        self._switch_subtab("🏭 Trace Record")
+        self.select_mode("🏭 Trace Record")
 
-    def _apply_ontop(self) -> None:
-        try:
-            self.app.attributes("-topmost", bool(self.ontop_var.get()))
-        except Exception:
-            pass
+    def select_mode(self, name: str) -> None:
+        """สลับไปยัง 1 ใน 4 โหมด Auto SIIX จาก Left Sidebar"""
+        if name in self.MODE_META:
+            title, sub = self.MODE_META[name]
+            self.mode_title_lbl.configure(text=title)
+            self.mode_sub_lbl.configure(text=sub)
+        self._switch_subtab(name)
 
     def _switch_subtab(self, name: str) -> None:
         for key, frame in self.subtabs.items():
             if key == name:
-                frame.grid(row=0, column=0, sticky="nsew")
+                frame.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
             else:
                 frame.grid_forget()
 

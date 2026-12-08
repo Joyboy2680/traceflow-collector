@@ -30,7 +30,7 @@ DEFAULTS = {
     "view_process": "",        # PROCESS ที่เจาะดู ("" = ไม่เจาะ)
     "research_mode": "new",    # new / fail / all
     "headless_search": False,  # ซ่อนหน้าต่าง Chrome ระหว่างค้นหา
-    "appearance": "dark",      # dark / light / system
+    "appearance": "light",     # light (ขาว-ฟ้าใส) / dark (Slate Sky)
 }
 
 
