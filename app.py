@@ -598,7 +598,7 @@ class App(ctk.CTk):
             fg_color=("#fef3c7", "#3a2e12"),
             hover_color=("#fde68a", "#4a3b18"),
             text_color=("#b45309", "#fbbf24"),
-            font=ctk.CTkFont(size=11.5, weight="bold"),
+            font=ctk.CTkFont(size=12, weight="bold"),
         )
         self.mobile_pill_btn.pack(fill="x", pady=(0, 8))
 
@@ -1006,7 +1006,7 @@ class App(ctk.CTk):
             corner_radius=12,
             wrap="none",
             fg_color=("#f8fbff", "#0e1728"),
-            font=ctk.CTkFont(family="Consolas", size=12.5),
+            font=ctk.CTkFont(family="Consolas", size=13),
         )
         self.list_box.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 14))
 
@@ -1043,7 +1043,7 @@ class App(ctk.CTk):
             corner_radius=12,
             fg_color="#0c1424",
             text_color="#e2e8f0",
-            font=ctk.CTkFont(family="Consolas", size=12.5),
+            font=ctk.CTkFont(family="Consolas", size=13),
         )
         self.log_box.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 10))
         self.log_box._textbox.tag_config("ok", foreground="#4ade80")

@@ -193,7 +193,7 @@ class MobileServerPanel(ctk.CTkFrame):
         ctk.CTkLabel(
             row_bot,
             text="💡 ครั้งแรกบน Windows หาก Firewall ถาม ให้กด Allow access เพื่ออนุญาตให้มือถือเชื่อมต่อ",
-            font=ctk.CTkFont(size=11.5),
+            font=ctk.CTkFont(size=12),
             text_color=("#64748b", "#94a3b8"),
         ).pack(side="right")
 
@@ -229,7 +229,7 @@ class MobileServerPanel(ctk.CTkFrame):
             corner_radius=12,
             fg_color="#0c1424",
             text_color="#e2e8f0",
-            font=ctk.CTkFont(family="Consolas", size=12.5),
+            font=ctk.CTkFont(family="Consolas", size=13),
         )
         self.log_box.grid(row=1, column=0, sticky="nsew", padx=14, pady=(0, 14))
         self.log_box._textbox.tag_config("ok", foreground="#4ade80")
