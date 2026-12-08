@@ -27,6 +27,8 @@ except ImportError:
 from core import APP_NAME, APP_VERSION, config, cred_store, excel_writer, fetcher, txt_reader
 from core.auto_siix_ui import AutoSiixPanel
 from core.db import Database
+from core.embedded_server import EmbeddedMobileServer
+from core.mobile_server_ui import MobileServerPanel
 
 try:
     from PIL import Image as _PilImage
@@ -474,11 +476,15 @@ class App(ctk.CTk):
         self.tray_label_map: dict[str, str] = {}
         self.nav_buttons: dict[str, ctk.CTkButton] = {}
         self.active_nav: str = "tracking"
+        self.mobile_server = EmbeddedMobileServer()
 
         self._build()
         self._restore()
         self._fit()
         self.after(100, self._drain)
+        if self.cfg.get("mobile_server_autostart", True):
+            self.start_mobile_server()
+        self.after(600, self._poll_mobile_server)
         if ask_login:
             self.withdraw()
             LoginWindow(self)
@@ -493,7 +499,7 @@ class App(ctk.CTk):
         self.geometry(f"{w}x{h}")
         self.minsize(min(w, 1080), 680)
 
-    # ---- หน้าตา UI (v2.2 Clean Modern Minimal + Left Sidebar) --------
+    # ---- หน้าตา UI (v2.3 Clean Modern Minimal + Left Sidebar + Built-in Mobile Server) --------
 
     def _build(self) -> None:
         self.grid_columnconfigure(0, weight=0)
@@ -512,11 +518,11 @@ class App(ctk.CTk):
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.grid_propagate(False)
         sidebar.grid_columnconfigure(0, weight=1)
-        sidebar.grid_rowconfigure(4, weight=1)
+        sidebar.grid_rowconfigure(6, weight=1)
 
         # โลโก้ + ชื่อโปรแกรม
         brand = ctk.CTkFrame(sidebar, fg_color="transparent")
-        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(18, 16))
+        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(18, 14))
         self._brand_logo = _load_logo_image(42)
         if self._brand_logo is not None:
             ctk.CTkLabel(brand, image=self._brand_logo, text="").pack(side="left", padx=(0, 10))
@@ -543,10 +549,10 @@ class App(ctk.CTk):
             font=ctk.CTkFont(size=11, weight="bold"),
             text_color=("#64748b", "#94a3b8"),
             anchor="w",
-        ).grid(row=1, column=0, sticky="ew", padx=18, pady=(4, 4))
+        ).grid(row=1, column=0, sticky="ew", padx=18, pady=(2, 4))
 
         nav_group1 = ctk.CTkFrame(sidebar, fg_color="transparent")
-        nav_group1.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 14))
+        nav_group1.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
         self._add_nav_btn(nav_group1, "tracking", "🔍  Model Tracking")
 
         # หมวดที่ 2: Auto SIIX 4 โหมด (1-Click!)
@@ -559,15 +565,42 @@ class App(ctk.CTk):
         ).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 4))
 
         nav_group2 = ctk.CTkFrame(sidebar, fg_color="transparent")
-        nav_group2.grid(row=4, column=0, sticky="new", padx=12)
+        nav_group2.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 10))
         self._add_nav_btn(nav_group2, "🏭 Trace Record", "🏭  Trace Record")
         self._add_nav_btn(nav_group2, "🔧 Rework 13 ขั้น", "🔧  Rework 13 ขั้น")
         self._add_nav_btn(nav_group2, "🛠 Cancel SN", "🛠  Cancel SN")
         self._add_nav_btn(nav_group2, "🔬 Trace Analysis", "🔬  Trace Analysis")
 
-        # ส่วนท้ายของ Sidebar: บัญชีผู้ใช้ + ตั้งค่า + สลับสี + อยู่บนสุดเสมอ
+        # หมวดที่ 3: เชื่อมต่อมือถือ
+        ctk.CTkLabel(
+            sidebar,
+            text="เชื่อมต่อมือถือ (LAN)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=("#64748b", "#94a3b8"),
+            anchor="w",
+        ).grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 4))
+
+        nav_group3 = ctk.CTkFrame(sidebar, fg_color="transparent")
+        nav_group3.grid(row=6, column=0, sticky="new", padx=12)
+        self._add_nav_btn(nav_group3, "mobile", "📱  Mobile Server")
+
+        # ส่วนท้ายของ Sidebar: สถานะ Mobile Server + บัญชีผู้ใช้ + ตั้งค่า + สลับสี + อยู่บนสุดเสมอ
         side_foot = ctk.CTkFrame(sidebar, fg_color="transparent")
-        side_foot.grid(row=5, column=0, sticky="ew", padx=12, pady=(8, 16))
+        side_foot.grid(row=7, column=0, sticky="ew", padx=12, pady=(8, 16))
+
+        self.mobile_pill_btn = ctk.CTkButton(
+            side_foot,
+            text="🟡 Mobile Server กำลังเปิด...",
+            command=lambda: self._switch_nav("mobile"),
+            height=34,
+            corner_radius=10,
+            anchor="w",
+            fg_color=("#fef3c7", "#3a2e12"),
+            hover_color=("#fde68a", "#4a3b18"),
+            text_color=("#b45309", "#fbbf24"),
+            font=ctk.CTkFont(size=11.5, weight="bold"),
+        )
+        self.mobile_pill_btn.pack(fill="x", pady=(0, 8))
 
         self.user_btn = ctk.CTkButton(
             side_foot,
@@ -629,6 +662,10 @@ class App(ctk.CTk):
         self.auto_panel = AutoSiixPanel(self, self)
         self.auto_panel.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
         self.auto_panel.grid_remove()
+
+        self.mobile_panel = MobileServerPanel(self, self)
+        self.mobile_panel.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
+        self.mobile_panel.grid_remove()
 
         self.bind("<Escape>", lambda _e: self.auto_panel.stop_emergency())
 
@@ -1054,13 +1091,65 @@ class App(ctk.CTk):
                     fg_color="transparent",
                     text_color=("#475569", "#94a3b8"),
                 )
+        self.tracking_frame.grid_remove()
+        self.auto_panel.grid_remove()
+        self.mobile_panel.grid_remove()
         if key == "tracking":
-            self.auto_panel.grid_remove()
             self.tracking_frame.grid()
+        elif key == "mobile":
+            self.mobile_panel.refresh_status(self.mobile_server.status())
+            self.mobile_panel.grid()
         else:
-            self.tracking_frame.grid_remove()
             self.auto_panel.select_mode(key)
             self.auto_panel.grid()
+
+    def start_mobile_server(self, port: int | None = None, use_https: bool | None = None) -> None:
+        """เริ่ม Mobile Server ในตัว (เชื่อมมือถือทันทีผ่าน LAN)"""
+        srv_port = int(port if port is not None else self.cfg.get("mobile_server_port", 8000))
+        srv_https = bool(use_https if use_https is not None else self.cfg.get("mobile_server_https", True))
+        folder = (self.cfg.get("out_folder") or "").strip()
+        data_dir = Path(folder) if (folder and Path(folder).is_dir()) else (config.APP_DIR / "mobile_data")
+        ok = self.mobile_server.start(
+            host="0.0.0.0",
+            port=srv_port,
+            use_https=srv_https,
+            data_dir=data_dir,
+            creds=self.creds,
+            wait=False,
+        )
+        st = self.mobile_server.status()
+        if ok:
+            self._log(f"📱 เปิด Mobile Server ({st['scheme'].upper()}) พร้อมเชื่อมมือถือที่ {st['url']}", level="ok")
+        elif st["error"]:
+            self._log(f"⚠ Mobile Server: {st['error']}", level="warn")
+
+    def _poll_mobile_server(self) -> None:
+        """อัปเดตสถานะ Mobile Server บน Sidebar และหน้าควบคุมแบบไม่หน่วง"""
+        st = self.mobile_server.status()
+        if st["running"]:
+            self.mobile_pill_btn.configure(
+                text=f"🟢 มือถือพร้อม :{st['port']} ({st['scheme'].upper()})",
+                fg_color=("#dcfce7", "#143528"),
+                hover_color=("#bbf7d0", "#1b4735"),
+                text_color=("#15803d", "#4ade80"),
+            )
+        elif st["starting"]:
+            self.mobile_pill_btn.configure(
+                text="🟡 Mobile Server กำลังเปิด...",
+                fg_color=("#fef3c7", "#3a2e12"),
+                hover_color=("#fde68a", "#4a3b18"),
+                text_color=("#b45309", "#fbbf24"),
+            )
+        else:
+            self.mobile_pill_btn.configure(
+                text="🔴 Mobile Server ปิดอยู่",
+                fg_color=("#fee2e2", "#3b171b"),
+                hover_color=("#fecaca", "#4f1e24"),
+                text_color=("#b91c1c", "#f87171"),
+            )
+        if self.active_nav == "mobile":
+            self.mobile_panel.refresh_status(st)
+        self.after(1200, self._poll_mobile_server)
 
     def _apply_ontop(self) -> None:
         try:
@@ -1320,12 +1409,13 @@ class App(ctk.CTk):
 
     def _on_login(self, user: str | None, pw: str | None) -> None:
         self.creds = (user, pw) if user and pw else None
+        self.mobile_server.sync_creds(user, pw)
         if user:
             self.cfg["username"] = user
             config.save(self.cfg)
             short = user if len(user) <= 13 else user[:12] + "…"
             self.user_btn.configure(text=f"👤 {short} · เปลี่ยน")
-            self._log(f"เข้าสู่ระบบแล้ว: {user}", level="ok")
+            self._log(f"เข้าสู่ระบบแล้ว: {user} (ซิงก์ไปยัง Mobile Server เรียบร้อย)", level="ok")
         else:
             self.user_btn.configure(text="🧪 โหมดทดสอบ · ล็อกอิน")
             if self.site_cfg:
@@ -1703,6 +1793,8 @@ class App(ctk.CTk):
         self.stop_event.set()
         if hasattr(self, "auto_panel"):
             self.auto_panel.stop_emergency()
+        if hasattr(self, "mobile_server"):
+            self.mobile_server.stop(timeout=2.0)
         self._save_cfg()
         if self.db:
             self.db.close()

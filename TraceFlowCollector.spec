@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
-datas = [('assets', 'assets')]
+datas = [('assets', 'assets'), ('web', 'web')]
 datas += collect_data_files('customtkinter')
+
+hiddenimports = collect_submodules('uvicorn') + ['multipart', 'python_multipart', 'h11', 'anyio._backends._asyncio']
 
 
 a = Analysis(
@@ -10,7 +12,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=datas,
-    hiddenimports=[],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

@@ -50,35 +50,41 @@ jobs:
         run: python -m PyInstaller -y --clean TraceFlowCollector.spec
       - name: Package Windows folder ZIP
         shell: pwsh
-        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.2.0-Windows.zip -Force
+        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.3.0-Windows.zip -Force
       - name: Build single-file Portable .exe
         run: >
           python -m PyInstaller -y --clean --onefile --windowed
           --icon=assets/icon.ico
           --add-data "assets;assets"
+          --add-data "web;web"
           --collect-data customtkinter
+          --collect-submodules uvicorn
+          --hidden-import multipart
+          --hidden-import python_multipart
+          --hidden-import h11
+          --hidden-import anyio._backends._asyncio
           --exclude-module numpy
-          --name TraceFlowCollector-v2.2.0-Portable
+          --name TraceFlowCollector-v2.3.0-Portable
           app.py
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: TraceFlowCollector-Windows
           path: |
-            TraceFlowCollector-v2.2.0-Windows.zip
-            dist/TraceFlowCollector-v2.2.0-Portable.exe
+            TraceFlowCollector-v2.3.0-Windows.zip
+            dist/TraceFlowCollector-v2.3.0-Portable.exe
           retention-days: 30
-      - name: Publish Windows .exe to GitHub Release v2.2.0
+      - name: Publish Windows .exe to GitHub Release v2.3.0
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = "v2.2.0"
-          $notes = "โปรแกรม TraceFlow Collector v2.2.0 สำหรับ Windows สำเร็จรูป (ไม่ต้องติดตั้ง Python)`n- ดีไซน์ใหม่ Clean Modern Minimal + Left Brand Sidebar พร้อมโลโก้ TraceFlow`n- เมนูลัด 1 คลิกด้านซ้าย ครบทั้ง Model Tracking + Auto SIIX 4 โหมด (Trace Record, Rework 13 ขั้น, Cancel SN, Trace Analysis)`n- ระบบจำชื่อผู้ใช้และรหัสผ่านแบบเข้ารหัสปลอดภัยด้วย Windows DPAPI (เลือกติ๊กจำได้เองและกดล้างได้ทุกเมื่อ)`n- รองรับโหมดสว่าง (ค่าเริ่มต้น) และโหมดมืด + ปักหมุดอยู่บนสุดเสมอ"
+          $tag = "v2.3.0"
+          $notes = "โปรแกรม TraceFlow Collector v2.3.0 (All-in-One สำหรับ Windows + Mobile Server ในตัว)`n- เปิดไฟล์ .exe นี้เพียงไฟล์เดียว = เปิดทั้งโปรแกรมบนคอม และเปิดเซิร์ฟเวอร์ HTTPS (:8000) ให้แอปมือถือ TraceFlow Mobile เชื่อมต่อได้ทันที ไม่ต้องรันคำสั่งหรือติดตั้ง Python!`n- ซิงก์บัญชีผู้ใช้ที่ล็อกอินบน PC ไปยัง Mobile Server อัตโนมัติ พร้อมระบบจำรหัสผ่านเข้ารหัสด้วย Windows DPAPI`n- แท็บใหม่ 📱 Mobile Server แสดงลิงก์ LAN/HTTPS, ปุ่มคัดลอก URL, เปิด/หยุด/รีสตาร์ท และบันทึกกิจกรรมมือถือแบบเรียลไทม์`n- ครบทุกเครื่องมือ: Model Tracking + Auto SIIX 4 โหมด (Trace Record, Rework 13 ขั้น, Cancel SN, Trace Analysis)"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist/TraceFlowCollector-v2.2.0-Portable.exe" "TraceFlowCollector-v2.2.0-Windows.zip" --clobber
+            gh release upload $tag "dist/TraceFlowCollector-v2.3.0-Portable.exe" "TraceFlowCollector-v2.3.0-Windows.zip" --clobber
           } else {
-            gh release create $tag "dist/TraceFlowCollector-v2.2.0-Portable.exe" "TraceFlowCollector-v2.2.0-Windows.zip" --title "TraceFlow Collector $tag (ดีไซน์ใหม่ + จำรหัสผ่านปลอดภัย)" --notes $notes
+            gh release create $tag "dist/TraceFlowCollector-v2.3.0-Portable.exe" "TraceFlowCollector-v2.3.0-Windows.zip" --title "TraceFlow Collector $tag (All-in-One + Mobile Server ในตัว)" --notes $notes
           }

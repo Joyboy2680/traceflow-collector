@@ -30,7 +30,15 @@ from pydantic import BaseModel
 from core import APP_NAME, APP_VERSION, auto_siix, config, excel_writer, fetcher, txt_reader
 from core.db import Database
 
-WEB_DIR = Path(__file__).resolve().parent / "web"
+def _resolve_web_dir() -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    candidate = base / "web"
+    if candidate.is_dir():
+        return candidate
+    return Path(__file__).resolve().parent / "web"
+
+
+WEB_DIR = _resolve_web_dir()
 MAX_LOGS = 250
 
 
@@ -260,6 +268,24 @@ class ServerState:
         self.auto_flags.request_emergency()
         with self.lock:
             self.db.close()
+
+    def sync_credentials(self, username: str | None, password: str | None) -> None:
+        """ซิงก์บัญชีผู้ใช้จากหน้าจอ Desktop มายัง Mobile Server ใน RAM"""
+        with self.lock:
+            if username and password:
+                self.creds = (username, password)
+                self.logged_in_user = username
+                self.cfg["username"] = username
+                if self.site_cfg.get("mode") != "browser":
+                    self.site_cfg["mode"] = "browser"
+                    fetcher.save_config(self.data_dir, self.site_cfg)
+                self.invalidate_cache()
+            else:
+                self.creds = None
+                self.logged_in_user = None
+                self.invalidate_cache()
+        if username and password:
+            self.add_log(f"ซิงก์บัญชีจากเครื่อง PC แล้ว: {username}", "ok")
 
     def add_log(self, message: str, level: str = "info") -> None:
         entry = {

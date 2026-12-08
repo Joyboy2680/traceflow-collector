@@ -31,6 +31,9 @@ DEFAULTS = {
     "research_mode": "new",    # new / fail / all
     "headless_search": False,  # ซ่อนหน้าต่าง Chrome ระหว่างค้นหา
     "appearance": "light",     # light (ขาว-ฟ้าใส) / dark (Slate Sky)
+    "mobile_server_autostart": True,  # เปิด Mobile Server อัตโนมัติทันทีเมื่อเปิดโปรแกรม
+    "mobile_server_port": 8000,       # พอร์ต Mobile Server
+    "mobile_server_https": True,      # เปิด HTTPS เพื่อรองรับแอป Android และกล้องมือถือ
 }
 
 
@@ -92,7 +95,14 @@ def load(path: Path | None = None) -> dict:
     if cfg["research_mode"] not in ("new", "fail", "all"):
         cfg["research_mode"] = "new"
     if cfg["appearance"] not in ("dark", "light", "system"):
-        cfg["appearance"] = "dark"
+        cfg["appearance"] = "light"
+    try:
+        port = int(cfg.get("mobile_server_port", 8000))
+        cfg["mobile_server_port"] = port if 1 <= port <= 65535 else 8000
+    except (TypeError, ValueError):
+        cfg["mobile_server_port"] = 8000
+    cfg["mobile_server_autostart"] = bool(cfg.get("mobile_server_autostart", True))
+    cfg["mobile_server_https"] = bool(cfg.get("mobile_server_https", True))
     return cfg
 
 
