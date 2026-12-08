@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   test:
     strategy:
@@ -43,11 +46,38 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
-      - name: Build Windows .exe with PyInstaller
+      - name: Build Windows folder .exe with PyInstaller
         run: python -m PyInstaller -y --clean TraceFlowCollector.spec
+      - name: Package Windows folder ZIP
+        shell: pwsh
+        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.1.0-Windows.zip -Force
+      - name: Build single-file Portable .exe
+        run: >
+          python -m PyInstaller -y --clean --onefile --windowed
+          --icon=assets/icon.ico
+          --collect-data customtkinter
+          --exclude-module numpy
+          --name TraceFlowCollector-v2.1.0-Portable
+          app.py
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: TraceFlowCollector-Windows
-          path: dist/TraceFlowCollector/
-          retention-days: 14
+          path: |
+            TraceFlowCollector-v2.1.0-Windows.zip
+            dist/TraceFlowCollector-v2.1.0-Portable.exe
+          retention-days: 30
+      - name: Publish Windows .exe to GitHub Release v2.1.0
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "v2.1.0"
+          $notes = "โปรแกรม TraceFlow Collector สำหรับ Windows สำเร็จรูป (ไม่ต้องติดตั้ง Python) — ครบทั้ง Model Tracking + Auto SIIX 4 โหมด (Trace Record + Auto-Verify Excel, Rework 13 ขั้น 36 อาการ, Cancel SN, Trace Analysis) พร้อมโลโก้ใหม่"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "dist/TraceFlowCollector-v2.1.0-Portable.exe" "TraceFlowCollector-v2.1.0-Windows.zip" --clobber
+          } else {
+            gh release create $tag "dist/TraceFlowCollector-v2.1.0-Portable.exe" "TraceFlowCollector-v2.1.0-Windows.zip" --title "TraceFlow Collector $tag (Windows .exe สำเร็จรูป)" --notes $notes
+          }
