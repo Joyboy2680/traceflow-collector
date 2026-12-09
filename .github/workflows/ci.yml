@@ -50,7 +50,7 @@ jobs:
         run: python -m PyInstaller -y --clean TraceFlowCollector.spec
       - name: Package Windows folder ZIP
         shell: pwsh
-        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.4.0-Windows.zip -Force
+        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.4.1-Windows.zip -Force
       - name: Build single-file Portable .exe
         run: >
           python -m PyInstaller -y --clean --onefile --windowed
@@ -64,27 +64,27 @@ jobs:
           --hidden-import h11
           --hidden-import anyio._backends._asyncio
           --exclude-module numpy
-          --name TraceFlowCollector-v2.4.0-Portable
+          --name TraceFlowCollector-v2.4.1-Portable
           app.py
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: TraceFlowCollector-Windows
           path: |
-            TraceFlowCollector-v2.4.0-Windows.zip
-            dist/TraceFlowCollector-v2.4.0-Portable.exe
+            TraceFlowCollector-v2.4.1-Windows.zip
+            dist/TraceFlowCollector-v2.4.1-Portable.exe
           retention-days: 30
-      - name: Publish Windows .exe to GitHub Release v2.4.0
+      - name: Publish Windows .exe to GitHub Release v2.4.1
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = "v2.4.0"
-          $notes = "โปรแกรม TraceFlow Collector v2.4.0 (All-in-One + Mobile Server ในตัว + รองรับสแกนค้นหาเรียลไทม์)`n- เพิ่ม API สแกนและค้นหาแบบเรียลไทม์ (/api/scan/realtime) พร้อมระบบ Warm Browser Session (ค้นหาต่อเนื่องไวมาก + เช็คฐานข้อมูลก่อนในเสี้ยววินาที)`n- รองรับคู่กับแอปมือถือ TraceFlow Mobile v1.4.0 ที่มีทั้งโหมด ⚡ สแกน & ค้นหาสด และ 📦 สแกน & เก็บไว้`n- เปิดไฟล์ .exe เพียงไฟล์เดียว = เปิดทั้งโปรแกรมบนคอม และเปิดเซิร์ฟเวอร์ HTTPS (:8000) ให้มือถือเชื่อมได้ทันที`n- ครบทุกเครื่องมือ: Model Tracking + Auto SIIX 4 โหมด + จำรหัสผ่านปลอดภัยด้วย Windows DPAPI"
+          $tag = "v2.4.1"
+          $notes = "โปรแกรม TraceFlow Collector v2.4.1 (All-in-One + Mobile Server ในตัว — แก้ไข Chrome โปรไฟล์ซ้ำซ้อน)`n- แก้ปัญหา 'Opening in existing browser session / profile is already in use': หากโปรไฟล์ Chrome ถูกใช้งานอยู่จะสลับไปเปิดหน้าต่างอิสระให้อัตโนมัติ (รองรับทั้ง Chrome และ Edge) พร้อมแยกโปรไฟล์ของโหมดสแกนค้นหาสดออกจากงานค้นหาชุด`n- ค้นหาพร้อมกันทั้งหน้าคอมและมือถือ (TraceFlow Mobile v1.4.0) ได้ลื่นไหลไม่ชนกัน`n- ครบทุกเครื่องมือ: Model Tracking + Auto SIIX 4 โหมด + จำรหัสผ่าน Windows DPAPI + Mobile Server HTTPS ในตัว"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist/TraceFlowCollector-v2.4.0-Portable.exe" "TraceFlowCollector-v2.4.0-Windows.zip" --clobber
+            gh release upload $tag "dist/TraceFlowCollector-v2.4.1-Portable.exe" "TraceFlowCollector-v2.4.1-Windows.zip" --clobber
           } else {
-            gh release create $tag "dist/TraceFlowCollector-v2.4.0-Portable.exe" "TraceFlowCollector-v2.4.0-Windows.zip" --title "TraceFlow Collector $tag (All-in-One + สแกนค้นหาเรียลไทม์)" --notes $notes
+            gh release create $tag "dist/TraceFlowCollector-v2.4.1-Portable.exe" "TraceFlowCollector-v2.4.1-Windows.zip" --title "TraceFlow Collector $tag (All-in-One + แก้ปัญหา Chrome โปรไฟล์ชนกัน)" --notes $notes
           }

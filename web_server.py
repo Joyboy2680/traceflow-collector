@@ -334,7 +334,12 @@ class _RealtimeSessionWorker:
                     try:
                         if search_fn is None or active_key != want_key:
                             _close_session()
-                            ctx = fetcher.open_session(site_cfg, log_cb, creds)
+                            ctx = fetcher.open_session(
+                                site_cfg,
+                                log_cb,
+                                creds,
+                                profile_dir=config.APP_DIR / "browser_profile_realtime",
+                            )
                             search_fn = ctx.__enter__()
                             active_key = want_key
                         result = search_fn(value, field)
@@ -992,6 +997,8 @@ class ServerState:
             raise HTTPException(status_code=400, detail=f"ไม่รู้จักช่องค้นหา '{field}'")
         if research_mode not in ("new", "fail", "all"):
             raise HTTPException(status_code=400, detail="research_mode ต้องเป็น new, fail หรือ all")
+
+        self._realtime_worker.reset()
 
         with self.lock:
             if self.worker and self.worker.is_alive():

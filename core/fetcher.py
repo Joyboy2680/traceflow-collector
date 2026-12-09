@@ -188,18 +188,52 @@ def _login_url(cfg: dict) -> str:
     return urljoin(cfg["trace_url"], "/login")
 
 
-def _launch(pw, headless: bool):
-    """เปิด Chrome ของเครื่องด้วยโปรไฟล์เฉพาะของโปรแกรม"""
-    try:
-        return pw.chromium.launch_persistent_context(
-            PROFILE_DIR,
-            channel="chrome",
-            headless=headless,
-            no_viewport=not headless,
-            args=[] if headless else ["--start-maximized"],
+def _is_profile_locked_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "existing browser session",
+            "profile is already in use",
+            "processsingleton",
+            "singletonlock",
+            "user data directory is already in use",
         )
-    except Exception as exc:
-        raise Abort(f"เปิด Chrome ไม่ได้ (ตรวจสอบว่ามี Google Chrome ติดตั้งอยู่): {exc}") from exc
+    )
+
+
+def _launch(pw, headless: bool, profile_dir: Path | None = None):
+    """เปิด Chrome/Edge ของเครื่อง; หากโปรไฟล์ถูกใช้งานอยู่จะสลับไปเปิดหน้าต่างอิสระให้อัตโนมัติ"""
+    target_profile = Path(profile_dir) if profile_dir else PROFILE_DIR
+    args = [] if headless else ["--start-maximized"]
+    last_exc: Exception | None = None
+
+    for channel in ("chrome", "msedge"):
+        try:
+            ctx = pw.chromium.launch_persistent_context(
+                target_profile,
+                channel=channel,
+                headless=headless,
+                no_viewport=not headless,
+                args=args,
+            )
+            return ctx, None
+        except Exception as exc:
+            last_exc = exc
+            if _is_profile_locked_error(exc):
+                try:
+                    browser = pw.chromium.launch(
+                        channel=channel,
+                        headless=headless,
+                        args=args,
+                    )
+                    ctx = browser.new_context(no_viewport=not headless)
+                    return ctx, browser
+                except Exception as exc2:
+                    last_exc = exc2
+                    continue
+
+    raise Abort(f"เปิด Chrome ไม่ได้ (ตรวจสอบว่ามี Google Chrome ติดตั้งอยู่): {last_exc}") from last_exc
 
 
 def _submit_login(page, username: str, password: str, timeout: int = 20_000) -> None:
@@ -228,7 +262,7 @@ def login(username: str, password: str, cfg: dict = DEFAULT_CONFIG) -> None:
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as pw:
-        ctx = _launch(pw, headless=True)
+        ctx, extra_browser = _launch(pw, headless=True)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.goto(_login_url(cfg))
@@ -236,7 +270,11 @@ def login(username: str, password: str, cfg: dict = DEFAULT_CONFIG) -> None:
             page.goto(_login_url(cfg))
             _submit_login(page, username, password)
         finally:
-            ctx.close()
+            try:
+                ctx.close()
+            finally:
+                if extra_browser is not None:
+                    extra_browser.close()
 
 
 # --------------------------------------------------------------------
@@ -253,14 +291,17 @@ class BrowserSearch:
         log: Callable[[str], None],
         creds: tuple[str, str] | None = None,
         stop_event: threading.Event | None = None,
+        profile_dir: Path | None = None,
     ):
         self.cfg = cfg
         self.log = log
         self.creds = creds
         self.stop_event = stop_event
+        self.profile_dir = profile_dir
         self.headless = bool(cfg.get("headless_search", False))
         self.pw = None
         self.ctx = None
+        self.extra_browser = None
         self.page = None
 
     def __enter__(self):
@@ -269,7 +310,11 @@ class BrowserSearch:
         _check_stop(self.stop_event)
         self.pw = sync_playwright().start()
         try:
-            self.ctx = _launch(self.pw, headless=self.headless)
+            self.ctx, self.extra_browser = _launch(
+                self.pw, headless=self.headless, profile_dir=self.profile_dir
+            )
+            if self.extra_browser is not None:
+                self.log("โปรไฟล์ Chrome หลักกำลังถูกใช้งาน — เปิดหน้าต่างอิสระให้อัตโนมัติ")
         except Abort:
             self.pw.stop()
             raise
@@ -283,6 +328,11 @@ class BrowserSearch:
         try:
             if self.ctx:
                 self.ctx.close()
+        except Exception:
+            pass
+        try:
+            if self.extra_browser:
+                self.extra_browser.close()
         except Exception:
             pass
         if self.pw:
@@ -608,13 +658,16 @@ def open_session(
     log: Callable[[str], None] = print,
     creds: tuple[str, str] | None = None,
     stop_event: threading.Event | None = None,
+    profile_dir: Path | None = None,
 ):
     """เปิดรอบการค้นหา -> ได้ฟังก์ชัน search(number, field) -> (records, skipped, history)"""
     mode = cfg.get("mode", "browser")
     if mode == "mock":
         yield lambda number, field="serial": fetch(number, cfg, field, stop_event=stop_event)
     elif mode == "browser":
-        with BrowserSearch(cfg, log, creds, stop_event=stop_event) as browser:
+        with BrowserSearch(
+            cfg, log, creds, stop_event=stop_event, profile_dir=profile_dir
+        ) as browser:
             yield lambda number, field="serial": _finish(
                 *browser.search(number, field), cfg, stop_event=stop_event
             )

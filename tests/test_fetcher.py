@@ -55,3 +55,46 @@ def test_panel_and_assembly_mock_expands_serials(tmp_path: Path):
     sns = {r["serial"] for r in rows}
     assert sns and "[)>06DEMO0001TEST00000001" not in sns
     assert {h["serial"] for h in hist} == sns
+
+
+def test_launch_falls_back_to_isolated_browser_when_profile_locked(tmp_path: Path):
+    """เมื่อ browser_profile ถูก Chrome อีกตัวถืออยู่ ต้องสลับไปเปิด isolated context อัตโนมัติโดยไม่ล่ม"""
+    events: list[str] = []
+
+    class FakeContext:
+        def close(self):
+            events.append("ctx.close")
+
+    class FakeBrowser:
+        def new_context(self, **kwargs):
+            events.append(f"new_context:{kwargs.get('no_viewport')}")
+            return FakeContext()
+
+        def close(self):
+            events.append("browser.close")
+
+    class FakeChromium:
+        def launch_persistent_context(self, *_args, **_kwargs):
+            events.append("persistent_failed")
+            raise RuntimeError(
+                "Opening in existing browser session. "
+                "This usually means that the profile is already in use by another instance of Chromium."
+            )
+
+        def launch(self, **kwargs):
+            events.append(f"launch:{kwargs.get('channel')}")
+            return FakeBrowser()
+
+    class FakePW:
+        chromium = FakeChromium()
+
+    ctx, browser = fetcher._launch(FakePW(), headless=False, profile_dir=tmp_path / "profile")
+    assert ctx is not None
+    assert browser is not None
+    assert "persistent_failed" in events
+    assert "launch:chrome" in events
+    assert "new_context:True" in events
+    ctx.close()
+    browser.close()
+    assert "ctx.close" in events and "browser.close" in events
+
