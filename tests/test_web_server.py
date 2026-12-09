@@ -125,3 +125,69 @@ def test_mobile_scan_undo_search_results_and_exports(tmp_path: Path):
         assert clr.status_code == 200
         assert clr.json()["backup"] is not None
     app.state.tf.close()
+
+
+def test_realtime_scan_and_save_modes(tmp_path):
+    app = create_app(data_dir=tmp_path / "rt_data")
+    with TestClient(app) as client:
+        assert client.post("/api/auth/login", json={"mock_mode": True}).status_code == 200
+
+        # 1) โหมดสแกนและค้นหาสด (ไม่เก็บลงชุด)
+        r1 = client.post(
+            "/api/scan/realtime",
+            json={"value": "1001234567", "field": "serial", "save_to_batch": False, "force_live": False},
+        )
+        assert r1.status_code == 200
+        d1 = r1.json()
+        assert d1["ok"] is True
+        assert d1["found"] is True
+        assert d1["verdict"] in ("PASS", "FAIL")
+        assert d1["source"] == "mock"
+        assert d1["model"]
+        assert d1["tracking"]
+        assert d1["saved_to_batch"] is False
+        assert d1["batch_count"] == 0
+        assert d1["item"]["processes"]
+
+        # 2) สแกนเลขเดิมซ้ำโดยไม่ force_live -> ต้องได้จากฐานข้อมูล (cache) ทันที
+        r2 = client.post(
+            "/api/scan/realtime",
+            json={"value": "1001234567", "field": "serial", "save_to_batch": False, "force_live": False},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["source"] == "cache"
+
+        # 3) สแกนและค้นหาสด + เก็บลงชุดไปด้วย (save_to_batch=True)
+        r3 = client.post(
+            "/api/scan/realtime",
+            json={"value": "1001234568", "field": "serial", "save_to_batch": True, "force_live": True},
+        )
+        assert r3.status_code == 200
+        d3 = r3.json()
+        assert d3["found"] is True
+        assert d3["source"] == "mock"
+        assert d3["saved_to_batch"] is True
+        assert d3["batch_count"] == 1
+        assert d3["tray"] == 1
+        assert d3["slot"] == 1
+
+        # 4) สแกนเลขเดิมซ้ำพร้อม save_to_batch=True -> ไม่ error 409 แต่แจ้ง already_in_batch=True
+        r4 = client.post(
+            "/api/scan/realtime",
+            json={"value": "1001234568", "field": "serial", "save_to_batch": True, "force_live": False},
+        )
+        assert r4.status_code == 200
+        assert r4.json()["already_in_batch"] is True
+        assert r4.json()["batch_count"] == 1
+
+        # 5) สแกนเลขที่ไม่พบข้อมูล -> verdict=NOT_FOUND
+        r5 = client.post(
+            "/api/scan/realtime",
+            json={"value": "NOTFOUND_RT", "field": "serial", "save_to_batch": False},
+        )
+        assert r5.status_code == 200
+        d5 = r5.json()
+        assert d5["found"] is False
+        assert d5["verdict"] == "NOT_FOUND"
+    app.state.tf.close()
+

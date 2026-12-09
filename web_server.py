@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import queue
 import socket
 import sys
 import threading
@@ -128,6 +129,14 @@ class ScanPayload(BaseModel):
     value: str
 
 
+class RealtimeScanPayload(BaseModel):
+    value: str
+    field: str = "serial"
+    save_to_batch: bool = False
+    force_live: bool = False
+    headless_search: bool = True
+
+
 class PastePayload(BaseModel):
     text: str
 
@@ -189,6 +198,188 @@ def _base_origin(site_cfg: dict | None) -> str:
     if parts.scheme and parts.netloc:
         return f"{parts.scheme}://{parts.netloc}"
     return auto_siix.DEFAULT_BASE_URL
+
+
+def _build_serial_card(
+    sn: str,
+    recs: list[dict[str, Any]],
+    hist: list[dict[str, Any]],
+    tray: int | None = None,
+    slot: int | None = None,
+    is_odd: bool = False,
+) -> dict[str, Any]:
+    """สร้างโครงสร้างการ์ด Serial สำหรับแอปมือถือ (ใช้ร่วมกันทั้ง /api/results และ /api/scan/realtime)"""
+    models = list(dict.fromkeys(r["model"] for r in recs if r.get("model")))
+    trackings = list(dict.fromkeys(r["tracking"] for r in recs if r.get("tracking")))
+    has_fail = any((r.get("result") or "").lower() == "fail" for r in (hist or recs))
+    latest_fail = any((r.get("result") or "").lower() == "fail" for r in recs)
+
+    procs: dict[str, list[dict[str, Any]]] = {}
+    for h in hist:
+        procs.setdefault(h["process"], []).append(h)
+    proc_list = []
+    for proc_name, hs in procs.items():
+        results_seq, counts, symptoms, stations = excel_writer._entries(hs)
+        proc_list.append(
+            {
+                "process": proc_name,
+                "entries": len(hs),
+                "pass": counts["pass"],
+                "fail": counts["fail"],
+                "latest": results_seq[-1],
+                "sequence": excel_writer._runs(results_seq),
+                "symptom": symptoms or "",
+                "station": stations or "",
+            }
+        )
+    if not proc_list and recs:
+        for r in recs:
+            res_txt = str(r.get("result") or "-")
+            low = res_txt.lower()
+            proc_list.append(
+                {
+                    "process": r.get("process") or "-",
+                    "entries": 1,
+                    "pass": 1 if low == "pass" else 0,
+                    "fail": 1 if low == "fail" else 0,
+                    "latest": res_txt,
+                    "sequence": res_txt,
+                    "symptom": "",
+                    "station": "",
+                }
+            )
+    return {
+        "serial": sn,
+        "tray": tray,
+        "slot": slot,
+        "model": ", ".join(models),
+        "tracking": ", ".join(trackings),
+        "is_odd": is_odd,
+        "ever_failed": has_fail,
+        "latest_fail": latest_fail,
+        "process_count": len(recs),
+        "history_count": len(hist),
+        "processes": proc_list,
+    }
+
+
+class _RealtimeSessionWorker:
+    """เธรดเฉพาะสำหรับค้นหาแบบเรียลไทม์ (คงเบราว์เซอร์อุ่นไว้ 120 วินาทีเพื่อสแกนต่อเนื่องไวสุด)"""
+
+    IDLE_SECONDS = 120.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tasks: queue.Queue = queue.Queue()
+        self._thread: threading.Thread | None = None
+
+    def _ensure_thread(self) -> None:
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._loop, name="TraceFlowRealtimeWorker", daemon=True
+                )
+                self._thread.start()
+
+    @staticmethod
+    def _cfg_key(site_cfg: dict[str, Any], creds: tuple[str, str] | None) -> tuple:
+        return (
+            site_cfg.get("mode"),
+            site_cfg.get("trace_url"),
+            bool(site_cfg.get("headless_search")),
+            tuple(site_cfg.get("wbs_filter") or []),
+            site_cfg.get("days_back"),
+            creds,
+        )
+
+    def _loop(self) -> None:
+        ctx = None
+        search_fn = None
+        active_key = None
+
+        def _close_session() -> None:
+            nonlocal ctx, search_fn, active_key
+            if ctx is not None:
+                try:
+                    ctx.__exit__(None, None, None)
+                except Exception:
+                    pass
+            ctx = None
+            search_fn = None
+            active_key = None
+
+        try:
+            while True:
+                try:
+                    cmd, payload, reply_q = self._tasks.get(timeout=self.IDLE_SECONDS)
+                except queue.Empty:
+                    _close_session()
+                    continue
+
+                if cmd == "shutdown":
+                    _close_session()
+                    if reply_q is not None:
+                        reply_q.put(("ok", None))
+                    return
+
+                if cmd == "reset":
+                    _close_session()
+                    if reply_q is not None:
+                        reply_q.put(("ok", None))
+                    continue
+
+                if cmd == "search":
+                    value, field, site_cfg, creds, log_cb = payload
+                    want_key = self._cfg_key(site_cfg, creds)
+                    try:
+                        if search_fn is None or active_key != want_key:
+                            _close_session()
+                            ctx = fetcher.open_session(site_cfg, log_cb, creds)
+                            search_fn = ctx.__enter__()
+                            active_key = want_key
+                        result = search_fn(value, field)
+                        reply_q.put(("ok", result))
+                    except Exception as exc:
+                        # ปิด session ที่เสียเพื่อให้การสแกนครั้งถัดไปเปิดใหม่ได้สะอาด
+                        _close_session()
+                        reply_q.put(("err", exc))
+        finally:
+            _close_session()
+
+    def search(
+        self,
+        value: str,
+        field: str,
+        site_cfg: dict[str, Any],
+        creds: tuple[str, str] | None,
+        log_cb,
+        timeout: float = 90.0,
+    ):
+        self._ensure_thread()
+        reply_q: queue.Queue = queue.Queue(maxsize=1)
+        self._tasks.put(("search", (value, field, site_cfg, creds, log_cb), reply_q))
+        status, data = reply_q.get(timeout=timeout)
+        if status == "err":
+            raise data
+        return data
+
+    def reset(self) -> None:
+        with self._lock:
+            alive = self._thread is not None and self._thread.is_alive()
+        if alive:
+            self._tasks.put(("reset", None, None))
+
+    def shutdown(self) -> None:
+        with self._lock:
+            t = self._thread
+        if t is not None and t.is_alive():
+            reply_q: queue.Queue = queue.Queue(maxsize=1)
+            self._tasks.put(("shutdown", None, reply_q))
+            try:
+                reply_q.get(timeout=3.0)
+            except queue.Empty:
+                pass
+            t.join(timeout=2.0)
 
 
 class ServerState:
@@ -253,6 +444,8 @@ class ServerState:
             int, list[dict[str, Any]], list[str], dict[str, Any], dict[str, Any]
         ] | None = None
         self._auto_files_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._realtime_lock = threading.Lock()
+        self._realtime_worker = _RealtimeSessionWorker()
 
     def invalidate_cache(self) -> None:
         with self.lock:
@@ -266,6 +459,7 @@ class ServerState:
     def close(self) -> None:
         self.stop_event.set()
         self.auto_flags.request_emergency()
+        self._realtime_worker.shutdown()
         with self.lock:
             self.db.close()
 
@@ -284,8 +478,208 @@ class ServerState:
                 self.creds = None
                 self.logged_in_user = None
                 self.invalidate_cache()
+        self._realtime_worker.reset()
         if username and password:
             self.add_log(f"ซิงก์บัญชีจากเครื่อง PC แล้ว: {username}", "ok")
+
+    def realtime_lookup(
+        self,
+        value: str,
+        *,
+        field: str = "serial",
+        save_to_batch: bool = False,
+        force_live: bool = False,
+        headless_search: bool = True,
+    ) -> dict[str, Any]:
+        """สแกนและค้นหาแบบเรียลไทม์ (เช็ค DB ก่อนเพื่อความเร็ว หรือดึงเว็บสดด้วย Warm Session)"""
+        clean_val = value.strip()
+        if not clean_val:
+            raise HTTPException(status_code=400, detail="ค่าที่สแกนว่างเปล่า")
+        if field not in fetcher.FIELDS:
+            field = "serial"
+
+        t0 = time.monotonic()
+
+        # บันทึกเข้าชุดสแกนด้วยถ้าผู้ใช้เปิดโหมด "เก็บลงชุดไปด้วย"
+        saved_to_batch = False
+        already_in_batch = False
+        tray_info: tuple[int | None, int | None] = (None, None)
+        batch_count = 0
+        if save_to_batch:
+            with self.lock:
+                if clean_val in self.batch_numbers:
+                    already_in_batch = True
+                    pos = self.batch_numbers.index(clean_val)
+                    tray_info = excel_writer.slot(pos, self.tray_size())
+                    batch_count = len(self.batch_numbers)
+                else:
+                    if self.scan_file is None:
+                        now = datetime.now()
+                        self.scan_file = (
+                            self.data_dir / "Scan" / f"{now:%m-%d-%y}" / f"MobileScan_{now:%Y%m%d_%H%M%S}.txt"
+                        )
+                        self.scan_file.parent.mkdir(parents=True, exist_ok=True)
+                        self.batch_source = self.scan_file.name
+                    with self.scan_file.open("a", encoding="utf-8") as f:
+                        f.write(clean_val + "\n")
+                    self.batch_numbers.append(clean_val)
+                    self.db.register([clean_val])
+                    idx = len(self.batch_numbers)
+                    tray_info = excel_writer.slot(idx - 1, self.tray_size())
+                    batch_count = idx
+                    saved_to_batch = True
+                    self.invalidate_cache()
+        else:
+            with self.lock:
+                batch_count = len(self.batch_numbers)
+                if clean_val in self.batch_numbers:
+                    already_in_batch = True
+                    pos = self.batch_numbers.index(clean_val)
+                    tray_info = excel_writer.slot(pos, self.tray_size())
+
+        # 1) Fast Path: เช็คจากฐานข้อมูลก่อน (ถ้าไม่ได้สั่ง force_live)
+        source = "cache"
+        records: list[dict[str, Any]] = []
+        history: list[dict[str, Any]] = []
+        note = ""
+
+        if not force_live:
+            cached_recs = self.db.results_for([clean_val])
+            if cached_recs:
+                records = cached_recs
+                history = self.db.history_for([clean_val])
+
+        # 2) Live Fetch Path: ยังไม่มีใน DB หรือผู้ใช้เลือก "ดึงเว็บสดทุกครั้ง"
+        if not records:
+            with self.lock:
+                if self.job.get("running"):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="ระบบกำลังค้นหาชุดงานอยู่ กรุณารอสักครู่หรือหยุดงานค้นหาก่อน",
+                    )
+                site_cfg = dict(self.site_cfg)
+                site_cfg["headless_search"] = bool(headless_search)
+                creds = self.creds
+                mode = site_cfg.get("mode", "browser")
+
+            with self._realtime_lock:
+                try:
+                    live_recs, skipped, live_hist = self._realtime_worker.search(
+                        clean_val,
+                        field,
+                        site_cfg,
+                        creds,
+                        lambda msg: self.add_log(f"[สด] {msg}", "info"),
+                    )
+                except Exception as exc:
+                    err_msg = str(exc).splitlines()[0][:240]
+                    self.add_log(f"[สด] {clean_val} → ผิดพลาด: {err_msg}", "err")
+                    raise HTTPException(status_code=502, detail=f"ค้นหาสดไม่สำเร็จ: {err_msg}") from None
+
+            source = "mock" if mode == "mock" else "live"
+            self.db.register([clean_val])
+            if live_recs:
+                self.db.save_search_result(clean_val, live_recs, live_hist)
+                self.invalidate_cache()
+                records = self.db.results_for([clean_val])
+                history = self.db.history_for([clean_val])
+                self.add_log(
+                    f"[สด] {clean_val} → พบ {len(records)} process ({source})",
+                    "ok",
+                )
+            else:
+                note = (
+                    f"ข้ามทั้งหมดเพราะ WBS ({', '.join(sorted(set(skipped)))})"
+                    if skipped
+                    else "ไม่พบข้อมูลในระบบในช่วงวันที่ที่กำหนด"
+                )
+                self.db.mark(clean_val, "not_found", 0, note)
+                self.invalidate_cache()
+                self.add_log(f"[สด] {clean_val} → ไม่พบข้อมูล ({note})", "warn")
+
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+
+        # จัดกลุ่มผลลัพธ์เป็นการ์ดสำหรับแสดงผลทันทีบนมือถือ
+        by_sn_rec: dict[str, list[dict[str, Any]]] = {}
+        for r in records:
+            by_sn_rec.setdefault(r["number"], []).append(r)
+        by_sn_hist: dict[str, list[dict[str, Any]]] = {}
+        for h in history:
+            by_sn_hist.setdefault(h["number"], []).append(h)
+
+        cards = [
+            _build_serial_card(
+                sn,
+                recs,
+                by_sn_hist.get(sn, []),
+                tray=tray_info[0],
+                slot=tray_info[1],
+            )
+            for sn, recs in by_sn_rec.items()
+        ]
+
+        if not cards:
+            return {
+                "ok": True,
+                "value": clean_val,
+                "field": field,
+                "source": source,
+                "found": False,
+                "verdict": "NOT_FOUND",
+                "model": "",
+                "tracking": "",
+                "latest_process": "",
+                "latest_result": "",
+                "process_count": 0,
+                "fail_count": 0,
+                "ever_failed": False,
+                "note": note or "ไม่พบข้อมูลในระบบ",
+                "elapsed_ms": elapsed_ms,
+                "saved_to_batch": saved_to_batch,
+                "already_in_batch": already_in_batch,
+                "tray": tray_info[0],
+                "slot": tray_info[1],
+                "batch_count": batch_count,
+                "item": None,
+                "items": [],
+            }
+
+        primary = cards[0]
+        all_procs = [p for c in cards for p in c["processes"]]
+        fail_events = sum(int(p.get("fail") or 0) for p in all_procs)
+        any_latest_fail = any(c["latest_fail"] for c in cards)
+        any_ever_fail = any(c["ever_failed"] for c in cards)
+        verdict = "FAIL" if any_latest_fail else "PASS"
+        latest_proc = all_procs[-1]["process"] if all_procs else ""
+        latest_res = all_procs[-1]["latest"] if all_procs else verdict
+
+        models = list(dict.fromkeys(c["model"] for c in cards if c.get("model")))
+        trackings = list(dict.fromkeys(c["tracking"] for c in cards if c.get("tracking")))
+
+        return {
+            "ok": True,
+            "value": clean_val,
+            "field": field,
+            "source": source,
+            "found": True,
+            "verdict": verdict,
+            "model": ", ".join(models),
+            "tracking": ", ".join(trackings),
+            "latest_process": latest_proc,
+            "latest_result": latest_res,
+            "process_count": sum(int(c["process_count"]) for c in cards),
+            "fail_count": fail_events,
+            "ever_failed": any_ever_fail,
+            "note": note,
+            "elapsed_ms": elapsed_ms,
+            "saved_to_batch": saved_to_batch,
+            "already_in_batch": already_in_batch,
+            "tray": tray_info[0],
+            "slot": tray_info[1],
+            "batch_count": batch_count,
+            "item": primary,
+            "items": cards,
+        }
 
     def add_log(self, message: str, level: str = "info") -> None:
         entry = {
@@ -767,6 +1161,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
                 state.logged_in_user = None
                 state.site_cfg["mode"] = "mock"
                 fetcher.save_config(state.data_dir, state.site_cfg)
+            state._realtime_worker.reset()
             state.add_log("เปลี่ยนเป็นโหมดทดสอบ (Mock) จากมือถือ", "warn")
             return {"ok": True, "mode": "mock"}
 
@@ -785,6 +1180,7 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             config.save(state.cfg, state.settings_path)
             state.site_cfg["mode"] = "browser"
             fetcher.save_config(state.data_dir, state.site_cfg)
+        state._realtime_worker.reset()
         state.add_log(f"เข้าสู่ระบบสำเร็จ: {user}", "ok")
         return {"ok": True, "username": user, "mode": "browser"}
 
@@ -793,8 +1189,20 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
         with state.lock:
             state.creds = None
             state.logged_in_user = None
+        state._realtime_worker.reset()
         state.add_log("ออกจากระบบแล้ว (ล้างรหัสผ่านจากหน่วยความจำ)", "info")
         return {"ok": True}
+
+    @app.post("/api/scan/realtime")
+    def scan_realtime(payload: RealtimeScanPayload):
+        """สแกนและค้นหาแบบเรียลไทม์ (คืนผล PASS/FAIL/Model/Process ทันที)"""
+        return state.realtime_lookup(
+            payload.value,
+            field=payload.field,
+            save_to_batch=payload.save_to_batch,
+            force_live=payload.force_live,
+            headless_search=payload.headless_search,
+        )
 
     @app.post("/api/batch/scan")
     def batch_scan(payload: ScanPayload):
