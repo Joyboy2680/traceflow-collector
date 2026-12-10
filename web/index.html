@@ -411,6 +411,142 @@
         </div>
       </section>
 
+      <!-- TAB: WORK ORDER (#2) — FETCH / SEARCH / SUMMARY -->
+      <section id="tab-workorder" class="tab-panel" aria-label="Work Order Search และ Summary">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Work Order Control (#2)</h2>
+              <div class="card-sub">เลือก WBS (IEE) · Process · Export &amp; นำเข้าข้อมูล</div>
+            </div>
+            <span id="woJobBadge" class="badge">พร้อมใช้งาน</span>
+          </div>
+
+          <div class="btn-grid-2">
+            <div class="field-group">
+              <label class="field-label" for="woWbsInput">WBS Element</label>
+              <select id="woWbsInput" class="select">
+                <option value="IEE" selected>IEE</option>
+                <option value="19005419">19005419</option>
+                <option value="">ทั้งหมด</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="woProcSelect">Process</label>
+              <select id="woProcSelect" class="select">
+                <option value="">ทุก Process</option>
+                <option value="EOL PRINT">EOL PRINT</option>
+                <option value="TIGHTNESS TEST">TIGHTNESS TEST</option>
+                <option value="DISPENSING SEALANT">DISPENSING SEALANT</option>
+                <option value="PRESS FIT">PRESS FIT</option>
+                <option value="CLEANING">CLEANING</option>
+                <option value="CLOSE HOUSING">CLOSE HOUSING</option>
+                <option value="HEAT STAKING">HEAT STAKING</option>
+                <option value="FINAL">FINAL</option>
+                <option value="EOL TEST">EOL TEST</option>
+                <option value="LOAD CARRIER">LOAD CARRIER</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="woTrackingInput">Tracking No (ไม่บังคับ)</label>
+            <input id="woTrackingInput" class="input mono" type="text" placeholder="เช่น 2701040002" />
+          </div>
+
+          <div class="btn-grid-2">
+            <button id="btnWoFetch" class="btn btn-primary" type="button">ดึงข้อมูล &amp; Export (IEE)</button>
+            <label class="btn btn-outline" for="woImportFile">นำเข้า CSV / Excel</label>
+          </div>
+          <input id="woImportFile" type="file" accept=".csv,.xlsx,.xlsm" class="hidden" />
+          <div id="woStatusMsg" class="card-sub" style="margin-top:8px;">กด "ดึงข้อมูล &amp; Export" หรือนำเข้าไฟล์ที่ Export จากหน้าเว็บ</div>
+        </div>
+
+        <!-- Sub-page Switcher: Summary vs Search -->
+        <div class="card" style="padding: 10px 14px;">
+          <div class="btn-grid-2">
+            <button id="btnWoPageSummary" class="btn btn-primary btn-sm" type="button">📊 หน้าสรุป (Summary)</button>
+            <button id="btnWoPageSearch" class="btn btn-outline btn-sm" type="button">🔍 หน้าค้นหาข้อมูล (Search)</button>
+          </div>
+        </div>
+
+        <!-- VIEW 1: SUMMARY PAGE -->
+        <div id="woViewSummary">
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">สรุปภาพรวม Work Order</h2>
+              <button id="btnWoRefreshSum" class="btn btn-outline btn-sm" type="button">รีเฟรช</button>
+            </div>
+            <div class="kpi-grid">
+              <div class="kpi-box">
+                <div class="kpi-val" id="woKpiTracking">0</div>
+                <div class="kpi-lbl">Tracking No</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-val" id="woKpiQty">0</div>
+                <div class="kpi-lbl">Quantity รวม</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-val" id="woKpiBalOk" style="color:var(--ok);">0</div>
+                <div class="kpi-lbl">Balance OK</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-val" id="woKpiBalNg" style="color:var(--err);">0</div>
+                <div class="kpi-lbl">Balance NG</div>
+              </div>
+            </div>
+            <div id="woKpiMeta" class="card-sub" style="margin-top:8px;">Process: 0 · Lots: 0</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">สรุปแยกตาม Process</h2>
+              <span class="card-sub">คลิกเพื่อกรอง</span>
+            </div>
+            <div id="woByProcessList" class="list-wrap">
+              <div class="empty-state">ยังไม่มีข้อมูล Work Order</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">สรุปแยกตาม Tracking No</h2>
+            </div>
+            <div id="woByTrackingList" class="list-wrap">
+              <div class="empty-state">ยังไม่มีข้อมูล Tracking No</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 2: SEARCH PAGE -->
+        <div id="woViewSearch" class="hidden">
+          <div class="card">
+            <div class="card-head">
+              <h2 class="card-title">ค้นหาข้อมูล Work Order</h2>
+              <span id="woSearchCount" class="card-sub">0 แถว</span>
+            </div>
+            <div class="scan-row" style="margin-bottom:8px;">
+              <input id="woSearchQuery" class="input mono" type="text" placeholder="ค้นหา Tracking No / Material / Lot / Process..." />
+              <button id="btnWoSearchDo" class="btn btn-primary" type="button">ค้นหา</button>
+            </div>
+            <div class="btn-grid-2" style="margin-bottom:8px;">
+              <button id="btnWoTabSummary" class="btn btn-primary btn-sm" type="button">Work Order Summary</button>
+              <button id="btnWoTabDetails" class="btn btn-outline btn-sm" type="button">Work Order Details</button>
+            </div>
+            <div class="btn-grid-2">
+              <a id="btnWoExportCsv" class="btn btn-outline btn-sm" href="/api/work-orders/export/csv" download>Export CSV</a>
+              <a id="btnWoExportXlsx" class="btn btn-success btn-sm" href="/api/work-orders/export/excel" download>Export Excel (.xlsx)</a>
+            </div>
+          </div>
+
+          <div class="card">
+            <div id="woSearchResultsList" class="list-wrap">
+              <div class="empty-state">ยังไม่มีข้อมูล Work Order</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- TAB 5: SETTINGS & LOGIN -->
       <section id="tab-settings" class="tab-panel" aria-label="ตั้งค่าและเข้าสู่ระบบ">
         <div class="card">
@@ -499,6 +635,10 @@
           <svg class="svg-ico" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
           <span>Auto</span>
           <span id="autoRunningDot" class="nav-dot"></span>
+        </button>
+        <button class="nav-btn" type="button" data-tab="workorder">
+          <svg class="svg-ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="13" x2="17" y2="13"/><line x1="7" y1="17" x2="12" y2="17"/></svg>
+          <span>Work Order</span>
         </button>
         <button class="nav-btn" type="button" data-tab="report">
           <svg class="svg-ico" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>

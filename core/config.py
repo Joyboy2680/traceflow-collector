@@ -4,7 +4,9 @@
 """
 
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 # ตอนแพ็กเป็น .exe ให้เก็บไฟล์ตั้งค่าข้างไฟล์ .exe (ไม่ใช่โฟลเดอร์ชั่วคราวของ PyInstaller)
@@ -14,6 +16,16 @@ APP_DIR = (
     else Path(__file__).resolve().parent.parent
 )
 PATH = APP_DIR / "settings.json"
+
+
+def local_browser_profile_dir(name: str = "browser_profile") -> Path:
+    """คืนโฟลเดอร์สำหรับ Chrome profile โดยใช้ LocalAppData เมื่อโปรแกรมอยู่บน Network/UNC เพื่อความเร็ว"""
+    app_str = str(APP_DIR)
+    if app_str.startswith("\\\\") or app_str.startswith("//"):
+        base = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "TraceFlowCollector"
+        base.mkdir(parents=True, exist_ok=True)
+        return base / name
+    return APP_DIR / name
 
 DEFAULT_TRAY_SIZES = {
     "PCB": 24,

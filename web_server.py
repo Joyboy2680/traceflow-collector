@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from core import APP_NAME, APP_VERSION, auto_siix, config, excel_writer, fetcher, txt_reader
+from core import APP_NAME, APP_VERSION, auto_siix, config, excel_writer, fetcher, txt_reader, work_order
 from core.db import Database
 
 def _resolve_web_dir() -> Path:
@@ -192,6 +192,20 @@ class AutoAnalysisPayload(BaseModel):
     serials: list[str] | None = None
 
 
+class WorkOrderFetchPayload(BaseModel):
+    wbs: str = "IEE"
+    process: str = ""
+    tracking_no: str = ""
+
+
+class WorkOrderSyncPayload(BaseModel):
+    enabled: bool = False
+    interval_minutes: int = 15
+    wbs: str = "IEE"
+    process: str = ""
+    tracking_no: str = ""
+
+
 def _base_origin(site_cfg: dict | None) -> str:
     url = (site_cfg or {}).get("trace_url") or auto_siix.DEFAULT_BASE_URL
     parts = urlsplit(url)
@@ -338,7 +352,7 @@ class _RealtimeSessionWorker:
                                 site_cfg,
                                 log_cb,
                                 creds,
-                                profile_dir=config.APP_DIR / "browser_profile_realtime",
+                                profile_dir=config.local_browser_profile_dir("browser_profile_realtime"),
                             )
                             search_fn = ctx.__enter__()
                             active_key = want_key
@@ -441,6 +455,35 @@ class ServerState:
             "logs": [],
             "last_files": [],
         }
+
+        # Work Order Store & Fetch Job (/traceability/trace#2)
+        self.wo_store = work_order.WorkOrderStore(self.data_dir)
+        self.wo_worker: threading.Thread | None = None
+        self.wo_stop_event = threading.Event()
+        self.wo_job: dict[str, Any] = {
+            "running": False,
+            "wbs": "IEE",
+            "process": "",
+            "message": "พร้อมใช้งาน",
+            "summary_imported": 0,
+            "details_imported": 0,
+            "exported_files": [],
+            "logs": [],
+            "started_at": None,
+            "finished_at": None,
+        }
+        self.wo_sync: dict[str, Any] = {
+            "enabled": False,
+            "interval_minutes": 15,
+            "wbs": "IEE",
+            "process": "",
+            "tracking_no": "",
+            "last_run_at": None,
+            "next_run_at": None,
+            "last_status": "ปิดใช้งาน",
+        }
+        self._wo_sync_stop = threading.Event()
+        self._wo_sync_thread: threading.Thread | None = None
 
         # แคชในหน่วยความจำเพื่อป้องกันเซิร์ฟเวอร์กระตุกระหว่าง Poll / สแกนเร็ว
         self._lan_ip: str = detect_lan_ip()
@@ -1145,6 +1188,166 @@ class ServerState:
             )
         self.invalidate_cache()
 
+    # ---- Work Order (/traceability/trace#2) ---------------------------
+
+    def wo_add_log(self, text: str, level: str = "info") -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        with self.lock:
+            logs = self.wo_job["logs"]
+            logs.append({"ts": ts, "level": level, "text": text})
+            if len(logs) > MAX_LOGS:
+                del logs[: len(logs) - MAX_LOGS]
+
+    def work_order_status(self) -> dict[str, Any]:
+        with self.lock:
+            return dict(self.wo_job, logs=list(self.wo_job["logs"]))
+
+    def start_work_order_fetch(self, wbs: str = "IEE", process: str = "", tracking_no: str = "") -> None:
+        with self.lock:
+            if self.wo_job["running"]:
+                raise HTTPException(status_code=409, detail="กำลังดึงข้อมูล Work Order อยู่แล้ว")
+            self.wo_stop_event.clear()
+            self.wo_job = {
+                "running": True,
+                "wbs": wbs or "IEE",
+                "process": process,
+                "message": f"กำลังดึง Work Order (WBS={wbs or 'IEE'})...",
+                "summary_imported": 0,
+                "details_imported": 0,
+                "exported_files": [],
+                "logs": [],
+                "started_at": datetime.now().strftime("%H:%M:%S"),
+                "finished_at": None,
+            }
+        self.wo_worker = threading.Thread(
+            target=self._run_work_order_worker,
+            args=(wbs or "IEE", process, tracking_no),
+            daemon=True,
+        )
+        self.wo_worker.start()
+
+    def stop_work_order_fetch(self) -> None:
+        self.wo_stop_event.set()
+        self.wo_add_log("รับคำสั่งหยุดดึง Work Order...", "warn")
+
+    def _run_work_order_worker(self, wbs: str, process: str, tracking_no: str) -> None:
+        export_dir = self.data_dir / "WorkOrderExport"
+        try:
+            if self.site_cfg.get("mode") == "mock":
+                self.wo_add_log(f"[MOCK] กำลังจำลองข้อมูล Work Order WBS={wbs}, Process={process or 'ทั้งหมด'}")
+                sum_rows, det_rows = work_order.generate_mock_work_orders(
+                    wbs=wbs, process=process, tracking_no=tracking_no
+                )
+                s_cnt = self.wo_store.upsert_summary(sum_rows)
+                d_cnt = self.wo_store.upsert_details(det_rows)
+                msg = f"✓ [MOCK] นำเข้า Work Order สำเร็จ (Summary {s_cnt} · Details {d_cnt} แถว)"
+                self.wo_add_log(msg, "ok")
+                with self.lock:
+                    self.wo_job.update(
+                        running=False,
+                        message=msg,
+                        summary_imported=s_cnt,
+                        details_imported=d_cnt,
+                        finished_at=datetime.now().strftime("%H:%M:%S"),
+                    )
+                return
+
+            res = work_order.fetch_and_export_work_order(
+                cfg=self.site_cfg,
+                store=self.wo_store,
+                export_dir=export_dir,
+                wbs=wbs,
+                process=process,
+                tracking_no=tracking_no,
+                creds=self.creds,
+                stop_event=self.wo_stop_event,
+                log=lambda m: self.wo_add_log(m, "info"),
+            )
+            msg = (
+                f"✓ Export & นำเข้าสำเร็จ (Summary {res['summary_imported']} · "
+                f"Details {res['details_imported']} แถว)"
+            )
+            self.wo_add_log(msg, "ok")
+            with self.lock:
+                self.wo_job.update(
+                    running=False,
+                    message=msg,
+                    summary_imported=res["summary_imported"],
+                    details_imported=res["details_imported"],
+                    exported_files=res["exported_files"],
+                    finished_at=datetime.now().strftime("%H:%M:%S"),
+                )
+        except Exception as exc:
+            msg = f"ดึง Work Order ไม่สำเร็จ: {exc}"
+            self.wo_add_log(msg, "err")
+            with self.lock:
+                self.wo_job.update(
+                    running=False,
+                    message=msg,
+                    finished_at=datetime.now().strftime("%H:%M:%S"),
+                )
+
+    def work_order_sync_status(self) -> dict[str, Any]:
+        with self.lock:
+            return dict(self.wo_sync)
+
+    def configure_work_order_sync(
+        self,
+        enabled: bool,
+        interval_minutes: int = 15,
+        wbs: str = "IEE",
+        process: str = "",
+        tracking_no: str = "",
+    ) -> dict[str, Any]:
+        interval = max(1, min(1440, int(interval_minutes or 15)))
+        with self.lock:
+            self.wo_sync.update(
+                enabled=bool(enabled),
+                interval_minutes=interval,
+                wbs=(wbs or "IEE").strip() or "IEE",
+                process=(process or "").strip(),
+                tracking_no=(tracking_no or "").strip(),
+            )
+            if not enabled:
+                self._wo_sync_stop.set()
+                self.wo_sync["next_run_at"] = None
+                self.wo_sync["last_status"] = "ปิดใช้งาน"
+                return dict(self.wo_sync)
+
+            self._wo_sync_stop.clear()
+            next_dt = datetime.now() + timedelta(minutes=interval)
+            self.wo_sync["next_run_at"] = next_dt.strftime("%H:%M:%S")
+            self.wo_sync["last_status"] = f"เปิดใช้งาน (ทุก {interval} นาที)"
+            if self._wo_sync_thread is None or not self._wo_sync_thread.is_alive():
+                self._wo_sync_thread = threading.Thread(target=self._wo_sync_loop, daemon=True)
+                self._wo_sync_thread.start()
+            return dict(self.wo_sync)
+
+    def _wo_sync_loop(self) -> None:
+        while not self._wo_sync_stop.is_set():
+            with self.lock:
+                enabled = bool(self.wo_sync["enabled"])
+                interval = int(self.wo_sync["interval_minutes"])
+                wbs = str(self.wo_sync["wbs"])
+                process = str(self.wo_sync["process"])
+                tracking_no = str(self.wo_sync["tracking_no"])
+            if not enabled:
+                break
+            if self._wo_sync_stop.wait(interval * 60):
+                break
+            with self.lock:
+                if not self.wo_sync["enabled"]:
+                    break
+                self.wo_sync["last_run_at"] = datetime.now().strftime("%H:%M:%S")
+                self.wo_sync["next_run_at"] = (datetime.now() + timedelta(minutes=interval)).strftime("%H:%M:%S")
+            try:
+                self.start_work_order_fetch(wbs=wbs, process=process, tracking_no=tracking_no)
+                with self.lock:
+                    self.wo_sync["last_status"] = f"รันอัตโนมัติเมื่อ {self.wo_sync['last_run_at']}"
+            except Exception as exc:
+                with self.lock:
+                    self.wo_sync["last_status"] = f"Auto-Sync ข้ามรอบ: {exc}"
+
 
 def create_app(data_dir: str | Path | None = None, settings_path: str | Path | None = None) -> FastAPI:
     root_dir = Path(data_dir) if data_dir else (config.APP_DIR / "mobile_data")
@@ -1703,11 +1906,143 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
             media = "text/plain; charset=utf-8"
         return FileResponse(target, media_type=media, filename=target.name)
 
-    # ---- เสิร์ฟหน้าเว็บ Mobile PWA -----------------------------------
+    # ---- Work Order (/traceability/trace#2) ---------------------------
+
+    @app.get("/api/work-orders")
+    def work_order_search(
+        wbs: str = "",
+        process: str = "",
+        tracking_no: str = "",
+        material: str = "",
+        lot: str = "",
+        q: str = "",
+        limit: int = Query(default=200, ge=1, le=2000),
+        offset: int = Query(default=0, ge=0),
+    ):
+        data = state.wo_store.search(
+            wbs=wbs,
+            process=process,
+            tracking_no=tracking_no,
+            material=material,
+            lot=lot,
+            query=q,
+            limit=limit,
+            offset=offset,
+        )
+        data["job"] = state.work_order_status()
+        return data
+
+    @app.get("/api/work-orders/summary")
+    def work_order_summary(wbs: str = "", process: str = "", tracking_no: str = ""):
+        return state.wo_store.summarize(wbs=wbs, process=process, tracking_no=tracking_no)
+
+    @app.post("/api/work-orders/fetch")
+    def work_order_fetch_start(payload: WorkOrderFetchPayload):
+        state.start_work_order_fetch(
+            wbs=payload.wbs,
+            process=payload.process,
+            tracking_no=payload.tracking_no,
+        )
+        return {"ok": True, "job": state.work_order_status()}
+
+    @app.post("/api/work-orders/fetch/stop")
+    def work_order_fetch_stop():
+        state.stop_work_order_fetch()
+        return {"ok": True}
+
+    @app.get("/api/work-orders/fetch/status")
+    def work_order_fetch_status():
+        return state.work_order_status()
+
+    @app.post("/api/work-orders/import")
+    async def work_order_import(
+        file: UploadFile = File(...),
+        wbs: str = Query(default="IEE"),
+    ):
+        raw = await file.read()
+        if not raw:
+            raise HTTPException(status_code=400, detail="ไฟล์ว่างเปล่า")
+        fname = (file.filename or "").lower()
+        sum_cnt = 0
+        det_cnt = 0
+        if fname.endswith((".xlsx", ".xlsm")):
+            sum_rows, det_rows = work_order.parse_work_order_xlsx_bytes(raw, default_wbs=wbs or "IEE")
+            sum_cnt = state.wo_store.upsert_summary(sum_rows)
+            det_cnt = state.wo_store.upsert_details(det_rows)
+        else:
+            kind, rows = work_order.parse_work_order_csv_bytes(raw, default_wbs=wbs or "IEE")
+            if kind == "summary":
+                sum_cnt = state.wo_store.upsert_summary(rows)
+            else:
+                det_cnt = state.wo_store.upsert_details(rows)
+        return {"ok": True, "summary_imported": sum_cnt, "details_imported": det_cnt}
+
+    @app.get("/api/work-orders/export/csv")
+    def work_order_export_csv(
+        wbs: str = "",
+        process: str = "",
+        tracking_no: str = "",
+        q: str = "",
+    ):
+        data = state.wo_store.search(
+            wbs=wbs, process=process, tracking_no=tracking_no, query=q, limit=5000, offset=0
+        )
+        csv_text = work_order.export_work_orders_csv_text(data["summary_rows"], data["details_rows"])
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return PlainTextResponse(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="work_order_{wbs or "ALL"}_{ts}.csv"'},
+        )
+
+    @app.get("/api/work-orders/export/excel")
+    def work_order_export_excel(
+        wbs: str = "",
+        process: str = "",
+        tracking_no: str = "",
+        q: str = "",
+    ):
+        data = state.wo_store.search(
+            wbs=wbs, process=process, tracking_no=tracking_no, query=q, limit=5000, offset=0
+        )
+        summary_data = state.wo_store.summarize(wbs=wbs, process=process, tracking_no=tracking_no)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out_path = state.data_dir / "WorkOrderExport" / f"work_order_{wbs or 'ALL'}_{ts}.xlsx"
+        work_order.export_work_orders_xlsx(summary_data, data["summary_rows"], data["details_rows"], out_path)
+        return FileResponse(
+            out_path,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename=out_path.name,
+        )
+
+    @app.post("/api/work-orders/clear")
+    def work_order_clear():
+        state.wo_store.clear()
+        return {"ok": True}
+
+    @app.get("/api/work-orders/sync")
+    def work_order_sync_get():
+        return state.work_order_sync_status()
+
+    @app.put("/api/work-orders/sync")
+    def work_order_sync_put(payload: WorkOrderSyncPayload):
+        return state.configure_work_order_sync(
+            enabled=payload.enabled,
+            interval_minutes=payload.interval_minutes,
+            wbs=payload.wbs,
+            process=payload.process,
+            tracking_no=payload.tracking_no,
+        )
+
+    # ---- เสิร์ฟหน้าเว็บ Mobile PWA & Work Order Dashboard -----------
 
     @app.get("/", include_in_schema=False)
     def serve_index():
         return FileResponse(WEB_DIR / "index.html")
+
+    @app.get("/work-order", include_in_schema=False)
+    def serve_work_order_dashboard():
+        return FileResponse(WEB_DIR / "work_order.html")
 
     if WEB_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")

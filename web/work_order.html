@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SiiX Work Order Control (#2) — Search &amp; Summary System</title>
+  <link rel="icon" type="image/png" href="/static/logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600;700&family=IBM+Plex+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --text: #0f172a;
+      --sub: #64748b;
+      --border: #e2e8f0;
+      --primary: #0284c7;
+      --primary-hover: #0369a1;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+      --header-grad: linear-gradient(90deg, #1d4ed8 0%, #0284c7 65%, #f59e0b 100%);
+      --shadow: 0 4px 18px rgba(15, 23, 42, 0.06);
+    }
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --card: #111a2e;
+      --text: #f1f5f9;
+      --sub: #94a3b8;
+      --border: #1e293b;
+      --shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'IBM Plex Sans Thai', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .mono { font-family: 'IBM Plex Mono', monospace; }
+    .hidden { display: none !important; }
+
+    /* Top Bar */
+    .topbar {
+      background: var(--header-grad);
+      color: #fff;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      box-shadow: 0 2px 12px rgba(2, 132, 199, 0.25);
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { width: 36px; height: 36px; border-radius: 9px; background: #fff; }
+    .brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 12px; opacity: 0.9; }
+    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill {
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.18);
+      color: #fff;
+      backdrop-filter: blur(6px);
+      text-decoration: none;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      cursor: pointer;
+    }
+    .pill:hover { background: rgba(255, 255, 255, 0.28); }
+
+    /* Container */
+    .container { max-width: 1440px; margin: 0 auto; padding: 18px 24px 40px; }
+
+    /* Card */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+      box-shadow: var(--shadow);
+      margin-bottom: 16px;
+    }
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .card-title { margin: 0; font-size: 16px; font-weight: 700; }
+    .card-sub { font-size: 12px; color: var(--sub); }
+
+    /* Controls Grid */
+    .controls-row {
+      display: grid;
+      grid-template-columns: 160px 220px 180px 1fr auto;
+      gap: 10px;
+      align-items: end;
+    }
+    @media (max-width: 1024px) {
+      .controls-row { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 600px) {
+      .controls-row { grid-template-columns: 1fr; }
+    }
+    .field label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--sub);
+      margin-bottom: 4px;
+    }
+    .input, .select {
+      width: 100%;
+      height: 38px;
+      padding: 0 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+    }
+    .btn {
+      height: 38px;
+      padding: 0 14px;
+      border-radius: 9px;
+      border: 1px solid transparent;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-success { background: var(--ok); color: #fff; }
+    .btn-outline { background: transparent; border-color: var(--border); color: var(--text); }
+    .btn-outline:hover { background: var(--bg); }
+    .btn-sm { height: 32px; padding: 0 11px; font-size: 12px; }
+    .btn-group { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+    /* Auto-sync strip */
+    .sync-strip {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px dashed var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 13px;
+    }
+
+    /* Navigation Tabs */
+    .page-tabs { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+    .page-tab {
+      padding: 9px 18px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--sub);
+      font-weight: 700;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .page-tab.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 960px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    .kpi-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+    }
+    .kpi-lbl { font-size: 12px; color: var(--sub); font-weight: 600; }
+    .kpi-val { font-size: 26px; font-weight: 700; margin-top: 4px; font-family: 'IBM Plex Mono', monospace; }
+
+    /* Two column dashboard */
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 1024px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    /* Bar Chart */
+    .bar-row { margin-bottom: 10px; cursor: pointer; padding: 6px 8px; border-radius: 8px; }
+    .bar-row:hover { background: var(--bg); }
+    .bar-top { display: flex; justify-content: space-between; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+    .bar-track { height: 10px; background: var(--bg); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #0284c7, #38bdf8); border-radius: 99px; }
+
+    /* Data Table */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th {
+      background: var(--bg);
+      color: var(--sub);
+      font-weight: 700;
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      user-select: none;
+    }
+    tr:hover td { background: rgba(2, 132, 199, 0.05); }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(22, 163, 74, 0.35); background: rgba(22, 163, 74, 0.08); }
+    .badge.warn { color: var(--warn); border-color: rgba(217, 119, 6, 0.35); background: rgba(217, 119, 6, 0.08); }
+    .badge.err { color: var(--err); border-color: rgba(220, 38, 38, 0.35); background: rgba(220, 38, 38, 0.08); }
+
+    .pagination {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 12px;
+      font-size: 13px;
+      color: var(--sub);
+      flex-wrap: wrap;
+    }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: #0f172a;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: all 0.2s ease;
+      pointer-events: none;
+      z-index: 99;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.ok { background: #15803d; }
+    .toast.err { background: #b91c1c; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/static/logo.png" alt="Logo" />
+      <div>
+        <h1>SiiX Work Order Control (#2)</h1>
+        <div class="brand-sub">ระบบดึงข้อมูล Export · ค้นหา · และสรุปผล Work Order (WBS: IEE)</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="syncPill" class="pill">Auto-Sync: ปิด</span>
+      <button id="btnTheme" class="pill" type="button">🌙 สลับธีม</button>
+      <a class="pill" href="/">📱 กลับหน้าหลัก Mobile</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Control & Fetch Card -->
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">ตัวกรอง &amp; ดึงข้อมูลจาก http://10.0.210.9/traceability/trace#2</h2>
+          <div id="jobStatusText" class="card-sub">พร้อมใช้งาน — เลือก WBS Element (IEE) และ Process แล้วกดดึงข้อมูล &amp; Export</div>
+        </div>
+        <div class="btn-group">
+          <a id="btnExportCsv" class="btn btn-outline btn-sm" href="/api/work-orders/export/csv" download>⬇ Export CSV</a>
+          <a id="btnExportXlsx" class="btn btn-success btn-sm" href="/api/work-orders/export/excel" download>⬇ Export Excel (.xlsx)</a>
+        </div>
+      </div>
+
+      <div class="controls-row">
+        <div class="field">
+          <label for="fWbs">WBS Element</label>
+          <select id="fWbs" class="select">
+            <option value="IEE" selected>IEE</option>
+            <option value="19005419">19005419</option>
+            <option value="">ทั้งหมด</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="fProcess">Process</label>
+          <select id="fProcess" class="select">
+            <option value="">ทุก Process</option>
+            <option value="EOL PRINT">EOL PRINT</option>
+            <option value="TIGHTNESS TEST">TIGHTNESS TEST</option>
+            <option value="DISPENSING SEALANT">DISPENSING SEALANT</option>
+            <option value="PRESS FIT">PRESS FIT</option>
+            <option value="CLEANING">CLEANING</option>
+            <option value="CLOSE HOUSING">CLOSE HOUSING</option>
+            <option value="HEAT STAKING">HEAT STAKING</option>
+            <option value="FINAL">FINAL</option>
+            <option value="EOL TEST">EOL TEST</option>
+            <option value="LOAD CARRIER">LOAD CARRIER</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="fTracking">Tracking No</label>
+          <input id="fTracking" class="input mono" type="text" placeholder="เช่น 2701040002" />
+        </div>
+        <div class="field">
+          <label for="fQuery">ค้นหาด่วน (Search)</label>
+          <input id="fQuery" class="input mono" type="text" placeholder="พิมพ์ Tracking No / Material / Lot / Process..." />
+        </div>
+        <div class="btn-group">
+          <button id="btnFetch" class="btn btn-primary" type="button">⚡ ดึงข้อมูล &amp; Export</button>
+          <label class="btn btn-outline" for="fileImport">📂 นำเข้า CSV/XLSX</label>
+          <input id="fileImport" type="file" accept=".csv,.xlsx,.xlsm" class="hidden" />
+        </div>
+      </div>
+
+      <div class="sync-strip">
+        <div class="btn-group">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;">
+            <input id="syncEnabled" type="checkbox" />
+            <span>ตั้งเวลาดึงข้อมูลอัตโนมัติ (Auto-Sync)</span>
+          </label>
+          <select id="syncInterval" class="select" style="width:130px;height:32px;">
+            <option value="5">ทุก 5 นาที</option>
+            <option value="15" selected>ทุก 15 นาที</option>
+            <option value="30">ทุก 30 นาที</option>
+            <option value="60">ทุก 60 นาที</option>
+          </select>
+          <button id="btnSaveSync" class="btn btn-outline btn-sm" type="button">บันทึก Auto-Sync</button>
+        </div>
+        <div id="syncMeta" class="card-sub">สถานะ: ปิดใช้งาน</div>
+      </div>
+    </section>
+
+    <!-- Main Page Switcher -->
+    <div class="page-tabs">
+      <button id="tabBtnSummary" class="page-tab active" type="button">📊 หน้าสรุป (Summary Dashboard)</button>
+      <button id="tabBtnSearch" class="page-tab" type="button">🔍 หน้าค้นหาข้อมูล (Search &amp; Explorer)</button>
+    </div>
+
+    <!-- PAGE 1: SUMMARY DASHBOARD -->
+    <section id="pageSummary">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Tracking No ทั้งหมด</div>
+          <div id="kpiTracking" class="kpi-val">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Material ทั้งหมด</div>
+          <div id="kpiMaterial" class="kpi-val">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Quantity รวม</div>
+          <div id="kpiQty" class="kpi-val" style="color:var(--primary);">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Balance OK</div>
+          <div id="kpiOk" class="kpi-val" style="color:var(--ok);">0</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Balance NG</div>
+          <div id="kpiNg" class="kpi-val" style="color:var(--err);">0</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">กราฟปริมาณงานแยกตาม Process</h3>
+            <span class="card-sub">คลิกที่ Process เพื่อเปิดดูในหน้าค้นหา</span>
+          </div>
+          <div id="processChart"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3 class="card-title">ตารางสรุปตาม Process</h3>
+            <span id="summaryLastUpdated" class="card-sub">-</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Process</th>
+                  <th>Tracking</th>
+                  <th>Lots</th>
+                  <th>Quantity</th>
+                  <th>Balance OK</th>
+                  <th>Balance NG</th>
+                  <th>%</th>
+                </tr>
+              </thead>
+              <tbody id="processSummaryBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title">สรุปแยกตาม Tracking No / Material</h3>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>WBS</th>
+                <th>Tracking No</th>
+                <th>Material</th>
+                <th>Material Description</th>
+                <th>Processes</th>
+                <th>Lots</th>
+                <th>Total Qty</th>
+                <th>Balance OK / NG</th>
+                <th>Updated Date</th>
+              </tr>
+            </thead>
+            <tbody id="trackingSummaryBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- PAGE 2: SEARCH & EXPLORER -->
+    <section id="pageSearch" class="hidden">
+      <div class="card">
+        <div class="card-head">
+          <div class="btn-group">
+            <button id="btnTableSummary" class="btn btn-primary btn-sm" type="button">Work Order Summary</button>
+            <button id="btnTableDetails" class="btn btn-outline btn-sm" type="button">Work Order Details</button>
+          </div>
+          <span id="searchMeta" class="card-sub">0 แถว</span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead id="searchThead"></thead>
+            <tbody id="searchTbody"></tbody>
+          </table>
+        </div>
+
+        <div class="pagination">
+          <div>
+            แสดงต่อหน้า:
+            <select id="pageSize" class="select" style="width:80px;height:30px;display:inline-block;">
+              <option value="10" selected>10</option>
+              <option value="25">25</option>
+              <option value="50">50</option>
+              <option value="100">100</option>
+            </select>
+          </div>
+          <div class="btn-group">
+            <button id="btnPrevPage" class="btn btn-outline btn-sm" type="button">◀ ก่อนหน้า</button>
+            <span id="pageInfo" class="mono">1 / 1</span>
+            <button id="btnNextPage" class="btn btn-outline btn-sm" type="button">ถัดไป ▶</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/work_order.js"></script>
+</body>
+</html>

@@ -193,6 +193,7 @@
     if (name !== "scan") stopCamera();
     if (name === "report") loadResults();
     if (name === "auto") refreshAutoState();
+    if (name === "workorder") refreshWorkOrderAll();
   }
 
   document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -1145,6 +1146,249 @@
       await refreshAutoState();
     } catch (err) {
       toast(err.message, "err");
+    }
+  });
+
+  // ---- Work Order (#2): Fetch / Export / Search / Summary ----------
+  const woState = {
+    view: "summary", // 'summary' | 'search'
+    table: "summary", // 'summary' | 'details'
+    pollTimer: null,
+    lastSearch: null,
+  };
+
+  function setWoView(view) {
+    woState.view = view;
+    $("woViewSummary").classList.toggle("hidden", view !== "summary");
+    $("woViewSearch").classList.toggle("hidden", view !== "search");
+    $("btnWoPageSummary").className = view === "summary" ? "btn btn-primary btn-sm" : "btn btn-outline btn-sm";
+    $("btnWoPageSearch").className = view === "search" ? "btn btn-primary btn-sm" : "btn btn-outline btn-sm";
+  }
+
+  function setWoTable(table) {
+    woState.table = table;
+    $("btnWoTabSummary").className = table === "summary" ? "btn btn-primary btn-sm" : "btn btn-outline btn-sm";
+    $("btnWoTabDetails").className = table === "details" ? "btn btn-primary btn-sm" : "btn btn-outline btn-sm";
+    if (woState.lastSearch) renderWoSearchResults(woState.lastSearch);
+  }
+
+  function woFilterParams() {
+    const wbs = ($("woWbsInput").value || "").trim();
+    const process = ($("woProcSelect").value || "").trim();
+    const tracking = ($("woTrackingInput").value || "").trim();
+    const q = ($("woSearchQuery").value || "").trim();
+    return { wbs, process, tracking, q };
+  }
+
+  function updateWoExportLinks() {
+    const { wbs, process, tracking, q } = woFilterParams();
+    const qs = new URLSearchParams();
+    if (wbs) qs.set("wbs", wbs);
+    if (process) qs.set("process", process);
+    if (tracking) qs.set("tracking_no", tracking);
+    if (q) qs.set("q", q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    $("btnWoExportCsv").href = `/api/work-orders/export/csv${suffix}`;
+    $("btnWoExportXlsx").href = `/api/work-orders/export/excel${suffix}`;
+  }
+
+  function renderWoSummary(data) {
+    const kpi = data.kpi || {};
+    $("woKpiTracking").textContent = Number(kpi.total_tracking_nos || 0).toLocaleString();
+    $("woKpiQty").textContent = Number(kpi.total_quantity || 0).toLocaleString();
+    $("woKpiBalOk").textContent = Number(kpi.total_balance_ok || 0).toLocaleString();
+    $("woKpiBalNg").textContent = Number(kpi.total_balance_ng || 0).toLocaleString();
+    $("woKpiMeta").textContent =
+      `Material: ${kpi.total_materials || 0} · Process: ${kpi.total_processes || 0} · Lots: ${kpi.total_lots || 0}` +
+      (kpi.last_updated ? ` · อัปเดต: ${kpi.last_updated}` : "");
+
+    const procs = data.by_process || [];
+    if (!procs.length) {
+      $("woByProcessList").innerHTML = `<div class="empty-state">ยังไม่มีข้อมูล Work Order — กด "ดึงข้อมูล &amp; Export" หรือนำเข้า CSV</div>`;
+    } else {
+      $("woByProcessList").innerHTML = procs
+        .map(
+          (p) => `
+          <div class="list-item wo-proc-row" data-proc="${escapeHtml(p.process)}" style="cursor:pointer;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <strong>${escapeHtml(p.process)}</strong>
+              <span class="mono" style="font-weight:700;">${Number(p.quantity || 0).toLocaleString()} (${p.share_pct}%)</span>
+            </div>
+            <div style="height:6px;background:var(--border);border-radius:99px;overflow:hidden;margin:6px 0;">
+              <div style="height:100%;width:${Math.min(100, p.share_pct || 0)}%;background:var(--primary);"></div>
+            </div>
+            <div class="card-sub">
+              Tracking: ${p.tracking_count} · Lots: ${p.lots} · Balance OK: <span style="color:var(--ok);">${Number(p.balance_ok || 0).toLocaleString()}</span> · NG: <span style="color:var(--err);">${Number(p.balance_ng || 0).toLocaleString()}</span>
+            </div>
+          </div>`
+        )
+        .join("");
+      document.querySelectorAll(".wo-proc-row").forEach((el) => {
+        el.addEventListener("click", () => {
+          $("woProcSelect").value = el.dataset.proc || "";
+          setWoView("search");
+          refreshWorkOrderAll();
+        });
+      });
+    }
+
+    const trks = data.by_tracking || [];
+    if (!trks.length) {
+      $("woByTrackingList").innerHTML = `<div class="empty-state">ยังไม่มีข้อมูล Tracking No</div>`;
+    } else {
+      $("woByTrackingList").innerHTML = trks
+        .map(
+          (t) => `
+          <div class="list-item">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <span class="mono" style="font-weight:700;">${escapeHtml(t.tracking_no)}</span>
+              <span class="badge">${escapeHtml(t.wbs)}</span>
+            </div>
+            <div class="card-sub" style="margin-top:4px;">
+              Material: ${escapeHtml(t.material || "-")} ${t.material_desc ? `(${escapeHtml(t.material_desc)})` : ""}
+            </div>
+            <div class="card-sub">
+              Process: ${t.process_count} · Lots: ${t.total_lots} · Qty: <strong>${Number(t.total_quantity || 0).toLocaleString()}</strong> · OK: ${Number(t.balance_ok || 0).toLocaleString()} / NG: ${Number(t.balance_ng || 0).toLocaleString()}
+            </div>
+          </div>`
+        )
+        .join("");
+    }
+  }
+
+  function renderWoSearchResults(data) {
+    woState.lastSearch = data;
+    const isSum = woState.table === "summary";
+    const rows = isSum ? data.summary_rows || [] : data.details_rows || [];
+    const total = isSum ? data.summary_total || 0 : data.details_total || 0;
+    $("woSearchCount").textContent = `${rows.length} / ${total} แถว`;
+
+    if (!rows.length) {
+      $("woSearchResultsList").innerHTML = `<div class="empty-state">ไม่พบข้อมูลที่ตรงกับเงื่อนไข</div>`;
+      return;
+    }
+
+    if (isSum) {
+      $("woSearchResultsList").innerHTML = rows
+        .map(
+          (r) => `
+          <div class="list-item">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <span class="mono" style="font-weight:700;">${escapeHtml(r.tracking_no)} · ${escapeHtml(r.process)}</span>
+              <span class="badge ok">${Number(r.quantity || 0).toLocaleString()}</span>
+            </div>
+            <div class="card-sub" style="margin-top:4px;">
+              WBS: ${escapeHtml(r.wbs)} · Material: ${escapeHtml(r.material || "-")} (${escapeHtml(r.material_desc || "-")})
+            </div>
+            <div class="card-sub">Lots: ${r.lots} · Updated: ${escapeHtml(r.updated_date || "-")}</div>
+          </div>`
+        )
+        .join("");
+    } else {
+      $("woSearchResultsList").innerHTML = rows
+        .map(
+          (r) => `
+          <div class="list-item">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <span class="mono" style="font-weight:700;">${escapeHtml(r.tracking_no)} · ${escapeHtml(r.process)}</span>
+              <span class="badge ${r.balance_ng > 0 ? "warn" : "ok"}">${escapeHtml(r.balance)}</span>
+            </div>
+            <div class="card-sub" style="margin-top:4px;">
+              WBS: ${escapeHtml(r.wbs)} · Lot: <span class="mono">${escapeHtml(r.lot)}</span> · Updated: ${escapeHtml(r.updated_date || "-")}
+            </div>
+          </div>`
+        )
+        .join("");
+    }
+  }
+
+  async function refreshWorkOrderAll() {
+    updateWoExportLinks();
+    const { wbs, process, tracking, q } = woFilterParams();
+    const qsSum = new URLSearchParams();
+    if (wbs) qsSum.set("wbs", wbs);
+    if (process) qsSum.set("process", process);
+    if (tracking) qsSum.set("tracking_no", tracking);
+
+    const qsSearch = new URLSearchParams(qsSum);
+    if (q) qsSearch.set("q", q);
+
+    try {
+      const [sumData, searchData] = await Promise.all([
+        api(`/api/work-orders/summary?${qsSum.toString()}`),
+        api(`/api/work-orders?${qsSearch.toString()}`),
+      ]);
+      renderWoSummary(sumData);
+      renderWoSearchResults(searchData);
+      if (searchData.job) {
+        $("woStatusMsg").textContent = searchData.job.message || "พร้อมใช้งาน";
+        $("woJobBadge").textContent = searchData.job.running ? "กำลังดึง..." : "พร้อมใช้งาน";
+        $("woJobBadge").className = searchData.job.running ? "badge warn" : "badge ok";
+      }
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  }
+
+  $("btnWoPageSummary").addEventListener("click", () => setWoView("summary"));
+  $("btnWoPageSearch").addEventListener("click", () => setWoView("search"));
+  $("btnWoTabSummary").addEventListener("click", () => setWoTable("summary"));
+  $("btnWoTabDetails").addEventListener("click", () => setWoTable("details"));
+  $("btnWoRefreshSum").addEventListener("click", refreshWorkOrderAll);
+  $("btnWoSearchDo").addEventListener("click", refreshWorkOrderAll);
+  $("woWbsInput").addEventListener("change", refreshWorkOrderAll);
+  $("woProcSelect").addEventListener("change", refreshWorkOrderAll);
+  $("woSearchQuery").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") refreshWorkOrderAll();
+  });
+
+  $("btnWoFetch").addEventListener("click", async () => {
+    const { wbs, process, tracking } = woFilterParams();
+    try {
+      await api("/api/work-orders/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ wbs: wbs || "IEE", process, tracking_no: tracking }),
+      });
+      toast("เริ่มดึงข้อมูล Work Order แล้ว", "ok");
+      if (woState.pollTimer) clearInterval(woState.pollTimer);
+      woState.pollTimer = setInterval(async () => {
+        try {
+          const st = await api("/api/work-orders/fetch/status");
+          $("woStatusMsg").textContent = st.message || "";
+          $("woJobBadge").textContent = st.running ? "กำลังดึง..." : "เสร็จสิ้น";
+          $("woJobBadge").className = st.running ? "badge warn" : "badge ok";
+          if (!st.running) {
+            clearInterval(woState.pollTimer);
+            woState.pollTimer = null;
+            await refreshWorkOrderAll();
+          }
+        } catch (_) {}
+      }, 1000);
+    } catch (err) {
+      toast(err.message, "err");
+    }
+  });
+
+  $("woImportFile").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    const wbs = ($("woWbsInput").value || "IEE").trim() || "IEE";
+    try {
+      const res = await fetch(`/api/work-orders/import?wbs=${encodeURIComponent(wbs)}`, {
+        method: "POST",
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "นำเข้าไม่สำเร็จ");
+      toast(`นำเข้าสำเร็จ (Summary ${data.summary_imported} · Details ${data.details_imported})`, "ok");
+      await refreshWorkOrderAll();
+    } catch (err) {
+      toast(err.message, "err");
+    } finally {
+      e.target.value = "";
     }
   });
 

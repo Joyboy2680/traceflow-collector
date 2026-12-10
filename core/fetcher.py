@@ -25,10 +25,10 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urljoin
 
-from core.config import APP_DIR
+from core.config import APP_DIR, local_browser_profile_dir
 
 CONFIG_NAME = "site_config.json"
-PROFILE_DIR = APP_DIR / "browser_profile"
+PROFILE_DIR = local_browser_profile_dir("browser_profile")
 INQUIRY = "trace-data-inquiry"    # ตาราง Traceability PCBs (กด SEARCH)
 HISTORY = "trace-his-by-serial"   # ตาราง History S/N (คลิกแถวในตาราง PCBs)
 
@@ -205,7 +205,14 @@ def _is_profile_locked_error(exc: Exception) -> bool:
 def _launch(pw, headless: bool, profile_dir: Path | None = None):
     """เปิด Chrome/Edge ของเครื่อง; หากโปรไฟล์ถูกใช้งานอยู่จะสลับไปเปิดหน้าต่างอิสระให้อัตโนมัติ"""
     target_profile = Path(profile_dir) if profile_dir else PROFILE_DIR
-    args = [] if headless else ["--start-maximized"]
+    args = [
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    if not headless:
+        args.append("--start-maximized")
     last_exc: Exception | None = None
 
     for channel in ("chrome", "msedge"):
@@ -265,9 +272,10 @@ def login(username: str, password: str, cfg: dict = DEFAULT_CONFIG) -> None:
         ctx, extra_browser = _launch(pw, headless=True)
         try:
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
-            page.goto(_login_url(cfg))
-            page.evaluate("localStorage.clear()")
-            page.goto(_login_url(cfg))
+            page.goto(_login_url(cfg), wait_until="domcontentloaded")
+            had_storage = page.evaluate("() => { const n = localStorage.length; localStorage.clear(); return n > 0; }")
+            if had_storage:
+                page.goto(_login_url(cfg), wait_until="domcontentloaded")
             _submit_login(page, username, password)
         finally:
             try:

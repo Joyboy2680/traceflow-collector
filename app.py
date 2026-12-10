@@ -29,6 +29,7 @@ from core.auto_siix_ui import AutoSiixPanel
 from core.db import Database
 from core.embedded_server import EmbeddedMobileServer
 from core.mobile_server_ui import MobileServerPanel
+from core.work_order_ui import WorkOrderPanel
 
 try:
     from PIL import Image as _PilImage
@@ -509,63 +510,81 @@ class App(ctk.CTk):
         # ---- แถบเมนูด้านซ้าย (Left Brand Sidebar) --------------------
         sidebar = ctk.CTkFrame(
             self,
-            width=232,
+            width=252,
             corner_radius=0,
-            fg_color=("#ffffff", "#10192b"),
+            fg_color=("#ffffff", "#0f172a"),
             border_width=1,
-            border_color=("#dce7f3", "#1e2d45"),
+            border_color=("#e2e8f0", "#1e293b"),
         )
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.grid_propagate(False)
         sidebar.grid_columnconfigure(0, weight=1)
-        sidebar.grid_rowconfigure(6, weight=1)
+        sidebar.grid_rowconfigure(8, weight=1)
 
         # โลโก้ + ชื่อโปรแกรม
         brand = ctk.CTkFrame(sidebar, fg_color="transparent")
-        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(18, 14))
-        self._brand_logo = _load_logo_image(42)
+        brand.grid(row=0, column=0, sticky="ew", padx=16, pady=(18, 12))
+        self._brand_logo = _load_logo_image(44)
         if self._brand_logo is not None:
-            ctk.CTkLabel(brand, image=self._brand_logo, text="").pack(side="left", padx=(0, 10))
+            ctk.CTkLabel(brand, image=self._brand_logo, text="").pack(side="left", padx=(0, 11))
         b_text = ctk.CTkFrame(brand, fg_color="transparent")
         b_text.pack(side="left", fill="x", expand=True)
+        title_row = ctk.CTkFrame(b_text, fg_color="transparent")
+        title_row.pack(anchor="w", fill="x")
         ctk.CTkLabel(
-            b_text,
+            title_row,
             text="TraceFlow",
             font=ctk.CTkFont(size=18, weight="bold"),
+            text_color=("#0f172a", "#f8fafc"),
             anchor="w",
-        ).pack(anchor="w")
+        ).pack(side="left")
+        ctk.CTkLabel(
+            title_row,
+            text=f"v{APP_VERSION}",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            fg_color=("#e0f2fe", "#162d4c"),
+            text_color=("#0369a1", "#38bdf8"),
+            corner_radius=6,
+            padx=6,
+            pady=1,
+        ).pack(side="left", padx=(6, 0))
         ctk.CTkLabel(
             b_text,
-            text=f"Collector v{APP_VERSION}",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=("#0284c7", "#38bdf8"),
+            text="MES Traceability & Auto SIIX",
+            font=ctk.CTkFont(size=11),
+            text_color=("#64748b", "#94a3b8"),
             anchor="w",
-        ).pack(anchor="w")
+        ).pack(anchor="w", pady=(1, 0))
+
+        ctk.CTkFrame(sidebar, height=1, fg_color=("#e2e8f0", "#1e293b")).grid(
+            row=1, column=0, sticky="ew", padx=16, pady=(0, 10)
+        )
 
         # หมวดที่ 1: Model Tracking
         ctk.CTkLabel(
             sidebar,
             text="ดึงข้อมูลและรายงาน",
             font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=("#64748b", "#94a3b8"),
+            text_color=("#64748b", "#64748b"),
             anchor="w",
-        ).grid(row=1, column=0, sticky="ew", padx=18, pady=(2, 4))
+        ).grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 4))
 
         nav_group1 = ctk.CTkFrame(sidebar, fg_color="transparent")
-        nav_group1.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
+        nav_group1.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
         self._add_nav_btn(nav_group1, "tracking", "🔍  Model Tracking")
+        self._add_nav_btn(nav_group1, "workorder", "📋  Work Order (#2)")
 
         # หมวดที่ 2: Auto SIIX 4 โหมด (1-Click!)
         ctk.CTkLabel(
             sidebar,
-            text="⚡ AUTO SIIX (4 โหมด)",
+            text="ระบบอัตโนมัติ · AUTO SIIX",
             font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=("#64748b", "#94a3b8"),
+            text_color=("#64748b", "#64748b"),
             anchor="w",
-        ).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 4))
+        ).grid(row=4, column=0, sticky="ew", padx=18, pady=(6, 4))
 
         nav_group2 = ctk.CTkFrame(sidebar, fg_color="transparent")
-        nav_group2.grid(row=4, column=0, sticky="ew", padx=12, pady=(0, 10))
+        nav_group2.grid(row=5, column=0, sticky="ew", padx=10, pady=(0, 8))
         self._add_nav_btn(nav_group2, "🏭 Trace Record", "🏭  Trace Record")
         self._add_nav_btn(nav_group2, "🔧 Rework 13 ขั้น", "🔧  Rework 13 ขั้น")
         self._add_nav_btn(nav_group2, "🛠 Cancel SN", "🛠  Cancel SN")
@@ -576,82 +595,99 @@ class App(ctk.CTk):
             sidebar,
             text="เชื่อมต่อมือถือ (LAN)",
             font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=("#64748b", "#94a3b8"),
+            text_color=("#64748b", "#64748b"),
             anchor="w",
-        ).grid(row=5, column=0, sticky="ew", padx=18, pady=(0, 4))
+        ).grid(row=6, column=0, sticky="ew", padx=18, pady=(6, 4))
 
         nav_group3 = ctk.CTkFrame(sidebar, fg_color="transparent")
-        nav_group3.grid(row=6, column=0, sticky="new", padx=12)
+        nav_group3.grid(row=7, column=0, sticky="new", padx=10)
         self._add_nav_btn(nav_group3, "mobile", "📱  Mobile Server")
 
-        # ส่วนท้ายของ Sidebar: สถานะ Mobile Server + บัญชีผู้ใช้ + ตั้งค่า + สลับสี + อยู่บนสุดเสมอ
-        side_foot = ctk.CTkFrame(sidebar, fg_color="transparent")
-        side_foot.grid(row=7, column=0, sticky="ew", padx=12, pady=(8, 16))
+        # ส่วนท้ายของ Sidebar: การ์ดสถานะ + บัญชีผู้ใช้ + ตั้งค่า + สลับสี + อยู่บนสุดเสมอ
+        side_foot = ctk.CTkFrame(
+            sidebar,
+            fg_color=("#f8fafc", "#131c31"),
+            corner_radius=14,
+            border_width=1,
+            border_color=("#e2e8f0", "#1e293b"),
+        )
+        side_foot.grid(row=9, column=0, sticky="ew", padx=12, pady=(8, 14))
 
         self.mobile_pill_btn = ctk.CTkButton(
             side_foot,
             text="🟡 Mobile Server กำลังเปิด...",
             command=lambda: self._switch_nav("mobile"),
-            height=34,
-            corner_radius=10,
+            height=32,
+            corner_radius=9,
             anchor="w",
             fg_color=("#fef3c7", "#3a2e12"),
             hover_color=("#fde68a", "#4a3b18"),
             text_color=("#b45309", "#fbbf24"),
-            font=ctk.CTkFont(size=12, weight="bold"),
+            font=ctk.CTkFont(size=11, weight="bold"),
         )
-        self.mobile_pill_btn.pack(fill="x", pady=(0, 8))
+        self.mobile_pill_btn.pack(fill="x", padx=10, pady=(10, 6))
 
         self.user_btn = ctk.CTkButton(
             side_foot,
             text="👤 ยังไม่ได้เข้าสู่ระบบ",
             command=self._show_login,
-            height=36,
-            corner_radius=10,
+            height=34,
+            corner_radius=9,
             anchor="w",
-            fg_color=("#f1f6fb", "#19263d"),
+            fg_color=("#ffffff", "#1a2640"),
             hover_color=("#e0f2fe", "#223452"),
             text_color=("#0f172a", "#f1f5f9"),
+            border_width=1,
+            border_color=("#e2e8f0", "#26354f"),
             font=ctk.CTkFont(size=12, weight="bold"),
         )
-        self.user_btn.pack(fill="x", pady=(0, 8))
+        self.user_btn.pack(fill="x", padx=10, pady=(0, 6))
 
         foot_row = ctk.CTkFrame(side_foot, fg_color="transparent")
-        foot_row.pack(fill="x", pady=(0, 8))
+        foot_row.pack(fill="x", padx=10, pady=(0, 8))
         foot_row.grid_columnconfigure(0, weight=1)
         foot_row.grid_columnconfigure(1, weight=1)
 
         ctk.CTkButton(
             foot_row,
             text="⚙ ตั้งค่า",
-            height=32,
-            corner_radius=10,
-            fg_color=("#f1f6fb", "#19263d"),
+            height=30,
+            corner_radius=9,
+            fg_color=("#ffffff", "#1a2640"),
             hover_color=("#e0f2fe", "#223452"),
             text_color=("#334155", "#cbd5e1"),
+            border_width=1,
+            border_color=("#e2e8f0", "#26354f"),
+            font=ctk.CTkFont(size=12),
             command=self._open_settings,
         ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
 
         self.theme_btn = ctk.CTkButton(
             foot_row,
             text="☀ สว่าง" if self.cfg.get("appearance") == "dark" else "🌙 มืด",
-            height=32,
-            corner_radius=10,
-            fg_color=("#f1f6fb", "#19263d"),
+            height=30,
+            corner_radius=9,
+            fg_color=("#ffffff", "#1a2640"),
             hover_color=("#e0f2fe", "#223452"),
             text_color=("#334155", "#cbd5e1"),
+            border_width=1,
+            border_color=("#e2e8f0", "#26354f"),
+            font=ctk.CTkFont(size=12),
             command=self._toggle_theme,
         )
         self.theme_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         self.ontop_var = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(
+        ctk.CTkSwitch(
             side_foot,
             text="📌 อยู่บนสุดเสมอ",
             variable=self.ontop_var,
             command=self._apply_ontop,
-            font=ctk.CTkFont(size=12),
-        ).pack(anchor="w", padx=4)
+            font=ctk.CTkFont(size=11),
+            switch_width=34,
+            switch_height=18,
+            progress_color="#0284c7",
+        ).pack(anchor="w", padx=12, pady=(0, 10))
 
         # ---- พื้นที่ทำงานด้านขวา (Main Workspace) ---------------------
         self.tracking_frame = ctk.CTkFrame(self, fg_color="transparent")
@@ -666,6 +702,10 @@ class App(ctk.CTk):
         self.mobile_panel = MobileServerPanel(self, self)
         self.mobile_panel.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
         self.mobile_panel.grid_remove()
+
+        self.work_order_panel = WorkOrderPanel(self, self)
+        self.work_order_panel.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
+        self.work_order_panel.grid_remove()
 
         self.bind("<Escape>", lambda _e: self.auto_panel.stop_emergency())
 
@@ -1063,39 +1103,65 @@ class App(ctk.CTk):
         self._switch_nav("tracking")
 
     def _add_nav_btn(self, parent, key: str, label: str) -> None:
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=2)
+        indicator = ctk.CTkFrame(
+            row,
+            width=4,
+            height=22,
+            corner_radius=4,
+            fg_color="transparent",
+        )
+        indicator.pack(side="left", padx=(2, 4))
         btn = ctk.CTkButton(
-            parent,
+            row,
             text=label,
             height=38,
-            corner_radius=12,
+            corner_radius=10,
             anchor="w",
             font=ctk.CTkFont(size=13, weight="bold"),
             fg_color="transparent",
-            hover_color=("#e0f2fe", "#1a2b44"),
+            hover_color=("#f1f5f9", "#17253e"),
             text_color=("#475569", "#94a3b8"),
+            border_width=0,
+            border_color=("#bae6fd", "#1e3a5f"),
             command=lambda k=key: self._switch_nav(k),
         )
-        btn.pack(fill="x", pady=2)
+        btn.pack(side="left", fill="x", expand=True)
+        if not hasattr(self, "nav_indicators"):
+            self.nav_indicators: dict[str, ctk.CTkFrame] = {}
         self.nav_buttons[key] = btn
+        self.nav_indicators[key] = indicator
 
     def _switch_nav(self, key: str) -> None:
         self.active_nav = key
         for k, btn in self.nav_buttons.items():
+            ind = getattr(self, "nav_indicators", {}).get(k)
             if k == key:
                 btn.configure(
-                    fg_color=("#e0f2fe", "#173252"),
+                    fg_color=("#e0f2fe", "#162d4c"),
                     text_color=("#0369a1", "#38bdf8"),
+                    border_width=1,
                 )
+                if ind is not None:
+                    ind.configure(fg_color=("#0284c7", "#38bdf8"))
             else:
                 btn.configure(
                     fg_color="transparent",
                     text_color=("#475569", "#94a3b8"),
+                    border_width=0,
                 )
+                if ind is not None:
+                    ind.configure(fg_color="transparent")
         self.tracking_frame.grid_remove()
         self.auto_panel.grid_remove()
         self.mobile_panel.grid_remove()
+        self.work_order_panel.grid_remove()
         if key == "tracking":
             self.tracking_frame.grid()
+        elif key == "workorder":
+            self.work_order_panel.refresh_view()
+            self.work_order_panel.grid()
         elif key == "mobile":
             self.mobile_panel.refresh_status(self.mobile_server.status())
             self.mobile_panel.grid()
