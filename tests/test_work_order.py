@@ -60,35 +60,37 @@ class TestWorkOrder(unittest.TestCase):
     def test_web_api_work_order_flow(self):
         with tempfile.TemporaryDirectory() as tmp:
             app = create_app(data_dir=Path(tmp))
-            client = TestClient(app)
+            try:
+                with TestClient(app) as client:
+                    # Import CSV
+                    csv_payload = (
+                        "WBS,Material,Material Description,Tracking No,Process,Lots,Quantity,Updated Date\n"
+                        "IEE,1611-00027,01-900437-00-00,2701040002,EOL PRINT,1,1076,2026-12-09\n"
+                        "IEE,1611-00027,01-900437-00-00,2701040002,FINAL,25,990,2026-12-09\n"
+                    ).encode("utf-8")
+                    r_imp = client.post(
+                        "/api/work-orders/import?wbs=IEE",
+                        files={"file": ("summary.csv", csv_payload, "text/csv")},
+                    )
+                    self.assertEqual(r_imp.status_code, 200)
+                    self.assertEqual(r_imp.json()["summary_imported"], 2)
 
-            # Import CSV
-            csv_payload = (
-                "WBS,Material,Material Description,Tracking No,Process,Lots,Quantity,Updated Date\n"
-                "IEE,1611-00027,01-900437-00-00,2701040002,EOL PRINT,1,1076,2026-12-09\n"
-                "IEE,1611-00027,01-900437-00-00,2701040002,FINAL,25,990,2026-12-09\n"
-            ).encode("utf-8")
-            r_imp = client.post(
-                "/api/work-orders/import?wbs=IEE",
-                files={"file": ("summary.csv", csv_payload, "text/csv")},
-            )
-            self.assertEqual(r_imp.status_code, 200)
-            self.assertEqual(r_imp.json()["summary_imported"], 2)
+                    # Search
+                    r_search = client.get("/api/work-orders", params={"wbs": "IEE", "process": "FINAL"})
+                    self.assertEqual(r_search.status_code, 200)
+                    self.assertEqual(r_search.json()["summary_total"], 1)
 
-            # Search
-            r_search = client.get("/api/work-orders", params={"wbs": "IEE", "process": "FINAL"})
-            self.assertEqual(r_search.status_code, 200)
-            self.assertEqual(r_search.json()["summary_total"], 1)
+                    # Summary
+                    r_sum = client.get("/api/work-orders/summary", params={"wbs": "IEE"})
+                    self.assertEqual(r_sum.status_code, 200)
+                    self.assertEqual(r_sum.json()["kpi"]["total_quantity"], 2066)
 
-            # Summary
-            r_sum = client.get("/api/work-orders/summary", params={"wbs": "IEE"})
-            self.assertEqual(r_sum.status_code, 200)
-            self.assertEqual(r_sum.json()["kpi"]["total_quantity"], 2066)
-
-            # Export CSV
-            r_exp = client.get("/api/work-orders/export/csv", params={"wbs": "IEE"})
-            self.assertEqual(r_exp.status_code, 200)
-            self.assertIn("2701040002", r_exp.text)
+                    # Export CSV
+                    r_exp = client.get("/api/work-orders/export/csv", params={"wbs": "IEE"})
+                    self.assertEqual(r_exp.status_code, 200)
+                    self.assertIn("2701040002", r_exp.text)
+            finally:
+                app.state.tf.close()
 
 
 if __name__ == "__main__":
