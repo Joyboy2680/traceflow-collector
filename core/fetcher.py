@@ -505,6 +505,11 @@ class BrowserSearch:
         history = self._click_row_for_history(number)
         for h in history:
             h["serial"] = h.get("serial") or number
+        if not self.headless:
+            try:
+                self.page.bring_to_front()
+            except Exception:
+                pass
         return rows, history
 
     def search(self, number: str, field: str = "serial") -> tuple[list[dict], list[dict]]:

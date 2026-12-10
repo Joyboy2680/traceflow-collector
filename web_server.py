@@ -135,6 +135,7 @@ class RealtimeScanPayload(BaseModel):
     save_to_batch: bool = False
     force_live: bool = False
     headless_search: bool = True
+    open_web: bool = False
 
 
 class PastePayload(BaseModel):
@@ -540,6 +541,7 @@ class ServerState:
         save_to_batch: bool = False,
         force_live: bool = False,
         headless_search: bool = True,
+        open_web: bool = False,
     ) -> dict[str, Any]:
         """สแกนและค้นหาแบบเรียลไทม์ (เช็ค DB ก่อนเพื่อความเร็ว หรือดึงเว็บสดด้วย Warm Session)"""
         clean_val = value.strip()
@@ -547,6 +549,9 @@ class ServerState:
             raise HTTPException(status_code=400, detail="ค่าที่สแกนว่างเปล่า")
         if field not in fetcher.FIELDS:
             field = "serial"
+        if open_web:
+            force_live = True
+            headless_search = False
 
         t0 = time.monotonic()
 
@@ -668,6 +673,7 @@ class ServerState:
             for sn, recs in by_sn_rec.items()
         ]
 
+        trace_url = self.site_cfg.get("trace_url", "")
         if not cards:
             return {
                 "ok": True,
@@ -684,6 +690,8 @@ class ServerState:
                 "fail_count": 0,
                 "ever_failed": False,
                 "note": note or "ไม่พบข้อมูลในระบบ",
+                "trace_url": trace_url,
+                "web_opened": bool(open_web and source == "live"),
                 "elapsed_ms": elapsed_ms,
                 "saved_to_batch": saved_to_batch,
                 "already_in_batch": already_in_batch,
@@ -721,6 +729,8 @@ class ServerState:
             "fail_count": fail_events,
             "ever_failed": any_ever_fail,
             "note": note,
+            "trace_url": trace_url,
+            "web_opened": bool(open_web and source == "live"),
             "elapsed_ms": elapsed_ms,
             "saved_to_batch": saved_to_batch,
             "already_in_batch": already_in_batch,
@@ -1407,13 +1417,26 @@ def create_app(data_dir: str | Path | None = None, settings_path: str | Path | N
 
     @app.post("/api/scan/realtime")
     def scan_realtime(payload: RealtimeScanPayload):
-        """สแกนและค้นหาแบบเรียลไทม์ (คืนผล PASS/FAIL/Model/Process ทันที)"""
+        """สแกนและค้นหาแบบเรียลไทม์ (คืนผล PASS/FAIL/Model/Process ทันที และสั่งเปิดหน้าเว็บ MES ได้)"""
         return state.realtime_lookup(
             payload.value,
             field=payload.field,
             save_to_batch=payload.save_to_batch,
             force_live=payload.force_live,
             headless_search=payload.headless_search,
+            open_web=payload.open_web,
+        )
+
+    @app.post("/api/realtime/open-web")
+    def realtime_open_web(payload: RealtimeScanPayload):
+        """สแกนสดแล้วเปิดหน้าเว็บ MES บน Chrome ให้ดูอาการทันที"""
+        return state.realtime_lookup(
+            payload.value,
+            field=payload.field,
+            save_to_batch=payload.save_to_batch,
+            force_live=True,
+            headless_search=False,
+            open_web=True,
         )
 
     @app.post("/api/batch/scan")

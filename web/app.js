@@ -402,9 +402,106 @@
   }
 
   // ---- Scan & Batch Actions ---------------------------------------
+  let lastLiveScanResult = null;
+
+  async function runLiveWebScan(val, fromCamera = false) {
+    const card = $("liveScanCard");
+    const badge = $("liveScanBadge");
+    const snEl = $("liveScanSerial");
+    const metaEl = $("liveScanMeta");
+    const noteEl = $("liveScanNote");
+    const histBtn = $("btnLiveOpenHistory");
+    if (card) {
+      card.classList.remove("hidden");
+      card.style.background = "#f0f9ff";
+      card.style.borderColor = "#bae6fd";
+      badge.textContent = "🔄 กำลังค้นหาและเปิดหน้าเว็บ MES...";
+      snEl.textContent = val;
+      metaEl.textContent = "";
+      noteEl.textContent = "";
+      histBtn.classList.add("hidden");
+    }
+    try {
+      const res = await api("/api/realtime/open-web", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: val, field: "serial", open_web: true }),
+      });
+      lastLiveScanResult = res;
+      const found = !!res.found;
+      const verdict = res.verdict || (found ? "PASS" : "NOT_FOUND");
+      feedbackScan(found && verdict === "PASS" ? "ok" : "warn");
+      if (card) {
+        if (!found) {
+          card.style.background = "#fffbeb";
+          card.style.borderColor = "#fde68a";
+          badge.textContent = "⚠ ไม่พบข้อมูล";
+        } else if (verdict === "FAIL") {
+          card.style.background = "#fef2f2";
+          card.style.borderColor = "#fecaca";
+          badge.textContent = `❌ FAIL (สะสม ${res.fail_count || 0} ครั้ง)`;
+        } else {
+          card.style.background = "#ecfdf5";
+          card.style.borderColor = "#a7f3d0";
+          badge.textContent = "✅ PASS";
+        }
+        snEl.textContent = val;
+        metaEl.textContent = found
+          ? `Model: ${res.model || "-"} · Tracking: ${res.tracking || "-"} · ล่าสุด: ${res.latest_process || "-"} (${res.process_count || 0} Process)`
+          : (res.note || "ไม่พบข้อมูลในระบบ");
+        noteEl.textContent = res.web_opened
+          ? "🌐 เปิดหน้าเว็บ MES บน Chrome จอคอมแล้ว"
+          : (res.source === "mock" ? "🧪 โหมดทดสอบ (Mock)" : "");
+        if (found && res.item) {
+          histBtn.classList.remove("hidden");
+        }
+      }
+      if (fromCamera) {
+        showCameraFlash(found && verdict === "PASS", `${verdict} · เปิดเว็บแล้ว`, val);
+      } else {
+        toast(`${val}: ${verdict}`, found && verdict === "PASS" ? "ok" : "err");
+      }
+      $("scanInput").value = "";
+      if (!fromCamera) $("scanInput").focus();
+    } catch (err) {
+      feedbackScan("err");
+      if (card) {
+        card.style.background = "#fef2f2";
+        card.style.borderColor = "#fecaca";
+        badge.textContent = "❌ เปิดเว็บไม่สำเร็จ";
+        noteEl.textContent = err.message;
+      }
+      toast(err.message, "err");
+    }
+  }
+
+  if ($("btnLiveOpenPc")) {
+    $("btnLiveOpenPc").addEventListener("click", () => {
+      if (lastLiveScanResult?.value) {
+        runLiveWebScan(lastLiveScanResult.value, false);
+      }
+    });
+  }
+  if ($("btnLiveOpenHistory")) {
+    $("btnLiveOpenHistory").addEventListener("click", () => {
+      if (lastLiveScanResult?.item && typeof openHistorySheet === "function") {
+        openHistorySheet(lastLiveScanResult.item);
+      }
+    });
+  }
+  if ($("chkLiveWebScan")) {
+    $("chkLiveWebScan").addEventListener("change", (e) => {
+      const btn = $("btnScanAdd");
+      if (btn) btn.textContent = e.target.checked ? "เปิดเว็บ" : "เพิ่ม";
+    });
+  }
+
   async function submitScan(rawValue, fromCamera = false) {
     const val = String(rawValue || "").trim();
     if (!val) return;
+    if ($("chkLiveWebScan")?.checked) {
+      return runLiveWebScan(val, fromCamera);
+    }
     try {
       const res = await api("/api/batch/scan", {
         method: "POST",

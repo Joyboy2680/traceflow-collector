@@ -50,7 +50,7 @@ jobs:
         run: python -m PyInstaller -y --clean TraceFlowCollector.spec
       - name: Package Windows folder ZIP
         shell: pwsh
-        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.4.2-Windows.zip -Force
+        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.5.0-Windows.zip -Force
       - name: Build single-file Portable .exe
         run: >
           python -m PyInstaller -y --clean --onefile --windowed
@@ -64,27 +64,27 @@ jobs:
           --hidden-import h11
           --hidden-import anyio._backends._asyncio
           --exclude-module numpy
-          --name TraceFlowCollector-v2.4.2-Portable
+          --name TraceFlowCollector-v2.5.0-Portable
           app.py
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: TraceFlowCollector-Windows
           path: |
-            TraceFlowCollector-v2.4.2-Windows.zip
-            dist/TraceFlowCollector-v2.4.2-Portable.exe
+            TraceFlowCollector-v2.5.0-Windows.zip
+            dist/TraceFlowCollector-v2.5.0-Portable.exe
           retention-days: 30
-      - name: Publish Windows .exe to GitHub Release v2.4.2
+      - name: Publish Windows .exe to GitHub Release v2.5.0
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = "v2.4.2"
-          $notes = "โปรแกรม TraceFlow Collector v2.4.2 (โลโก้ใหม่ + แถบเมนูโฉมใหม่ + เร็วขึ้นบน Network Share)`n- ปรับดีไซน์โลโก้ใหม่ทั้งแอป Desktop (logo.png / icon.ico) และ Mobile Web (web/logo.png / logo-512.png)`n- ปรับหน้าตาแถบเมนูด้านซ้ายใหม่: ป้ายเวอร์ชัน badge, แถบ Indicator ด้านซ้ายปุ่มที่เลือก, การ์ดส่วนล่างพร้อมสวิตช์อยู่บนสุดเสมอ`n- แก้ปัญหาการทำงานช้าเมื่อรันบน Network Share (UNC): ย้าย browser_profile ไปเก็บที่ LocalAppData อัตโนมัติ และเร่งความเร็วหน้า Login"
+          $tag = "v2.5.0"
+          $notes = "โปรแกรม TraceFlow Collector v2.5.0 (ฟีเจอร์สแกนสด & เปิดหน้าเว็บ MES ดูอาการทันที + ตัดเมนู Work Order)`n- เพิ่มเมนูใหม่ '⚡ สแกนสด (เปิดเว็บ)': ยิงบาร์โค้ดแล้วเปิดหน้าเว็บ MES บน Chrome พร้อมค้นหาและคลิก History S/N ให้ดูอาการเสียทันที (คงหน้าต่าง Chrome ไว้ใช้ซ้ำได้ไวมาก)`n- เพิ่ม API /api/realtime/open-web รองรับให้แอปมือถือ TraceFlow Mobile v2.5.0 และเว็บมือถือสั่งเปิดหน้าเว็บ MES บนจอคอมได้ทันทีเมื่อสแกน`n- เอาเมนู Work Order (#2) ออกจากหน้าแอปคอมและเว็บมือถือตามที่ขอ"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist/TraceFlowCollector-v2.4.2-Portable.exe" "TraceFlowCollector-v2.4.2-Windows.zip" --clobber
+            gh release upload $tag "dist/TraceFlowCollector-v2.5.0-Portable.exe" "TraceFlowCollector-v2.5.0-Windows.zip" --clobber
           } else {
-            gh release create $tag "dist/TraceFlowCollector-v2.4.2-Portable.exe" "TraceFlowCollector-v2.4.2-Windows.zip" --title "TraceFlow Collector $tag (โลโก้ใหม่ + แถบเมนูโฉมใหม่ + เร่งความเร็ว)" --notes $notes
+            gh release create $tag "dist/TraceFlowCollector-v2.5.0-Portable.exe" "TraceFlowCollector-v2.5.0-Windows.zip" --title "TraceFlow Collector $tag (สแกนสด & เปิดหน้าเว็บ MES ดูอาการ)" --notes $notes
           }

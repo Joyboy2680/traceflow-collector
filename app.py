@@ -28,8 +28,8 @@ from core import APP_NAME, APP_VERSION, config, cred_store, excel_writer, fetche
 from core.auto_siix_ui import AutoSiixPanel
 from core.db import Database
 from core.embedded_server import EmbeddedMobileServer
+from core.live_scan_ui import LiveScanPanel
 from core.mobile_server_ui import MobileServerPanel
-from core.work_order_ui import WorkOrderPanel
 
 try:
     from PIL import Image as _PilImage
@@ -572,7 +572,7 @@ class App(ctk.CTk):
         nav_group1 = ctk.CTkFrame(sidebar, fg_color="transparent")
         nav_group1.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
         self._add_nav_btn(nav_group1, "tracking", "🔍  Model Tracking")
-        self._add_nav_btn(nav_group1, "workorder", "📋  Work Order (#2)")
+        self._add_nav_btn(nav_group1, "livescan", "⚡  สแกนสด (เปิดเว็บ)")
 
         # หมวดที่ 2: Auto SIIX 4 โหมด (1-Click!)
         ctk.CTkLabel(
@@ -703,9 +703,9 @@ class App(ctk.CTk):
         self.mobile_panel.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
         self.mobile_panel.grid_remove()
 
-        self.work_order_panel = WorkOrderPanel(self, self)
-        self.work_order_panel.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
-        self.work_order_panel.grid_remove()
+        self.live_scan_panel = LiveScanPanel(self, self)
+        self.live_scan_panel.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
+        self.live_scan_panel.grid_remove()
 
         self.bind("<Escape>", lambda _e: self.auto_panel.stop_emergency())
 
@@ -1156,12 +1156,12 @@ class App(ctk.CTk):
         self.tracking_frame.grid_remove()
         self.auto_panel.grid_remove()
         self.mobile_panel.grid_remove()
-        self.work_order_panel.grid_remove()
+        self.live_scan_panel.grid_remove()
         if key == "tracking":
             self.tracking_frame.grid()
-        elif key == "workorder":
-            self.work_order_panel.refresh_view()
-            self.work_order_panel.grid()
+        elif key == "livescan":
+            self.live_scan_panel.grid()
+            self.live_scan_panel.focus_scan()
         elif key == "mobile":
             self.mobile_panel.refresh_status(self.mobile_server.status())
             self.mobile_panel.grid()
@@ -1859,6 +1859,8 @@ class App(ctk.CTk):
         self.stop_event.set()
         if hasattr(self, "auto_panel"):
             self.auto_panel.stop_emergency()
+        if hasattr(self, "live_scan_panel"):
+            self.live_scan_panel.shutdown()
         if hasattr(self, "mobile_server"):
             self.mobile_server.stop(timeout=2.0)
         self._save_cfg()
