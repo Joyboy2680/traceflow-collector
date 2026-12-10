@@ -506,10 +506,12 @@ class ServerState:
 
     def close(self) -> None:
         self.stop_event.set()
+        self.wo_stop_event.set()
         self.auto_flags.request_emergency()
         self._realtime_worker.shutdown()
         with self.lock:
             self.db.close()
+            self.wo_store.close()
 
     def sync_credentials(self, username: str | None, password: str | None) -> None:
         """ซิงก์บัญชีผู้ใช้จากหน้าจอ Desktop มายัง Mobile Server ใน RAM"""
