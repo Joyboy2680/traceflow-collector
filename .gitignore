@@ -13,6 +13,7 @@ dist/
 
 # Runtime state, browser profile, secrets, and production data (NEVER commit!)
 browser_profile/
+browser_profile*/
 browser_profile_realtime/
 settings.json
 credentials.dpapi

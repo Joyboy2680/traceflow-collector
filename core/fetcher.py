@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urljoin
 
-from core.config import APP_DIR, local_browser_profile_dir
+from core.config import APP_DIR, local_browser_profile_dir, safe_write_text
 
 CONFIG_NAME = "site_config.json"
 PROFILE_DIR = local_browser_profile_dir("browser_profile")
@@ -122,12 +122,8 @@ def load_config(folder: str | Path) -> tuple[dict, Path]:
 
 def save_config(folder: str | Path, cfg: dict) -> Path:
     path = Path(folder) / CONFIG_NAME
-    path.parent.mkdir(parents=True, exist_ok=True)
     clean = {k: cfg.get(k, v) for k, v in DEFAULT_CONFIG.items()}
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(clean, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
-    return path
+    return safe_write_text(path, json.dumps(clean, indent=2, ensure_ascii=False))
 
 
 def _record(row: dict) -> dict:
@@ -392,20 +388,28 @@ class BrowserSearch:
 
     def _wait_ready(self) -> None:
         """พาไปถึงหน้า TRACE INQUIRY; ถ้าติดหน้า login จะ login อัตโนมัติหรือรอผู้ใช้"""
-        if self._open_inquiry(15_000):
-            return
+        # รอหน้าเว็บโหลด/redirect สั้นๆ ก่อน (ไม่รอค้าง 15 วิถ้าเด้งไป /login แล้ว)
+        try:
+            self.page.wait_for_load_state("domcontentloaded", timeout=5_000)
+        except Exception:
+            pass
+        if "/login" not in self.page.url:
+            if self._open_inquiry(4_000):
+                return
         self._check_open()
         if "/login" in self.page.url:
             if self.creds:
-                self.log("session หมดอายุ — กำลังเข้าสู่ระบบใหม่อัตโนมัติ...")
+                self.log("กำลังเข้าสู่ระบบ MES อัตโนมัติ...")
                 _submit_login(self.page, *self.creds)
-                self.page.goto(self.cfg["trace_url"])
+                self.page.goto(self.cfg["trace_url"], wait_until="domcontentloaded")
                 if self._open_inquiry(15_000):
-                    self.log("เข้าสู่ระบบใหม่สำเร็จ")
+                    self.log("เข้าสู่ระบบสำเร็จ")
                     return
                 raise Abort("เข้าสู่ระบบแล้วแต่หาหน้า TRACE INQUIRY ไม่เจอ")
             if self.headless:
                 raise Abort("session หมดอายุในโหมดซ่อน Chrome — กรุณาเข้าสู่ระบบใหม่หรือปิดโหมดซ่อน Chrome")
+        elif self._open_inquiry(10_000):
+            return
         if self.headless:
             raise Abort("โหลดหน้า TRACE INQUIRY ไม่สำเร็จในโหมดซ่อน Chrome")
 
@@ -453,10 +457,14 @@ class BrowserSearch:
         for key, (name, regex) in FIELDS.items():
             box = self.page.get_by_label(regex).locator("visible=true")
             if key == field:
+                if not box.count():
+                    self._open_inquiry(4_000)
+                    box = self.page.get_by_label(regex).locator("visible=true")
                 try:
-                    box.first.wait_for(timeout=5_000)
+                    box.first.wait_for(timeout=6_000)
                 except Exception:
                     raise RuntimeError(f"หาช่อง '{name}' ในหน้าเว็บไม่เจอ") from None
+                box.first.scroll_into_view_if_needed()
                 box.first.fill(number)
             elif box.count():
                 box.first.fill("")
@@ -541,11 +549,14 @@ class BrowserSearch:
 
     def _wait_api(self, api: str, number: str, action: Callable) -> list[dict]:
         """รัน action แล้วดักรอ response ของ API ที่ตรงกับเลขนี้"""
+        want = number.strip().lower()
 
         def mine(r) -> bool:
             try:
                 data = json.loads(r.request.post_data or "{}")
-                return isinstance(data, dict) and number in data.values()
+                if not isinstance(data, dict):
+                    return False
+                return any(isinstance(v, str) and v.strip().lower() == want for v in data.values())
             except (ValueError, AttributeError):
                 return False
 

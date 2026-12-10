@@ -48,9 +48,18 @@ jobs:
           python -m pip install -r requirements-dev.txt
       - name: Build Windows folder .exe with PyInstaller
         run: python -m PyInstaller -y --clean TraceFlowCollector.spec
+      - name: Build Windows 1-Click Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc "/DMyAppVersion=2.5.2" "installer\TraceFlowCollector.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package Windows folder ZIP
         shell: pwsh
-        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.5.1-Windows.zip -Force
+        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.5.2-Windows.zip -Force
       - name: Build single-file Portable .exe
         run: >
           python -m PyInstaller -y --clean --onefile --windowed
@@ -64,27 +73,28 @@ jobs:
           --hidden-import h11
           --hidden-import anyio._backends._asyncio
           --exclude-module numpy
-          --name TraceFlowCollector-v2.5.1-Portable
+          --name TraceFlowCollector-v2.5.2-Portable
           app.py
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: TraceFlowCollector-Windows
           path: |
-            TraceFlowCollector-v2.5.1-Windows.zip
-            dist/TraceFlowCollector-v2.5.1-Portable.exe
+            TraceFlowCollector-Setup-v2.5.2.exe
+            TraceFlowCollector-v2.5.2-Windows.zip
+            dist/TraceFlowCollector-v2.5.2-Portable.exe
           retention-days: 30
-      - name: Publish Windows .exe to GitHub Release v2.5.1
+      - name: Publish Windows .exe to GitHub Release v2.5.2
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = "v2.5.1"
-          $notes = "โปรแกรม TraceFlow Collector v2.5.1 (สแกนและเลือก Serial ในแท็บ Auto บนเว็บมือถือ + คู่กับ TraceFlow Mobile v2.5.1)`n- เพิ่มกล่องสแกน/พิมพ์ Serial และติ๊กเลือก Serial ที่ต้องการ Cancel/รัน ในแท็บ Auto ของเว็บมือถือได้โดยตรง`n- ครบทุกฟีเจอร์จาก v2.5.0: เมนูสแกนสด (เปิดหน้าเว็บ MES ดูอาการ) + โลโก้ใหม่ + แถบเมนูโฉมใหม่"
+          $tag = "v2.5.2"
+          $notes = "โปรแกรม TraceFlow Collector v2.5.2 (ตัวติดตั้ง Windows 1-Click Installer + แก้บั๊กสแกนสด & SMB)`n- 🆕 ตัวติดตั้งง่ายแบบ 1-Click: โหลด TraceFlowCollector-Setup-v2.5.2.exe ดับเบิลคลิก Next → Install ได้เลย ไม่ต้องใช้สิทธิ์ Admin, สร้างไอคอน Desktop + Start Menu และเปิดโปรแกรมเร็วขึ้นมาก`n- แก้ปัญหาหน้า '⚡ สแกนสด (เปิดเว็บ)': แปลงผล PASS/FAIL/Station/อาการเสียครบถ้วน, ไม่ค้างรอ 15 วิหน้า /login, ค้นหาได้แม่นยำขึ้น`n- แก้ปัญหา WinError 1251 เมื่อบันทึกไฟล์ตั้งค่าบน Network Share (UNC/SMB)"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist/TraceFlowCollector-v2.5.1-Portable.exe" "TraceFlowCollector-v2.5.1-Windows.zip" --clobber
+            gh release upload $tag "TraceFlowCollector-Setup-v2.5.2.exe" "dist/TraceFlowCollector-v2.5.2-Portable.exe" "TraceFlowCollector-v2.5.2-Windows.zip" --clobber
           } else {
-            gh release create $tag "dist/TraceFlowCollector-v2.5.1-Portable.exe" "TraceFlowCollector-v2.5.1-Windows.zip" --title "TraceFlow Collector $tag (สแกนเลือก Serial ในหน้า Auto)" --notes $notes
+            gh release create $tag "TraceFlowCollector-Setup-v2.5.2.exe" "dist/TraceFlowCollector-v2.5.2-Portable.exe" "TraceFlowCollector-v2.5.2-Windows.zip" --title "TraceFlow Collector $tag (ตัวติดตั้ง 1-Click Setup + แก้บั๊กสแกนสด)" --notes $notes
           }

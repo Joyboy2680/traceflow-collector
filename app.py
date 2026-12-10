@@ -1357,7 +1357,10 @@ class App(ctk.CTk):
             research_mode=self._research_mode(),
             headless_search=bool(self.headless_var.get()),
         )
-        config.save(self.cfg)
+        try:
+            config.save(self.cfg)
+        except OSError:
+            pass
 
     # ---- เลือกไฟล์ / โฟลเดอร์ / สแกน --------------------------------
 
@@ -1430,8 +1433,17 @@ class App(ctk.CTk):
                 level="warn",
             )
             return
-        with open(self.scan_file, "a", encoding="utf-8") as f:
-            f.write(value + "\n")
+        try:
+            self.scan_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.scan_file, "a", encoding="utf-8") as f:
+                f.write(value + "\n")
+        except OSError as exc:
+            self._log(f"บันทึกไฟล์สแกนไม่สำเร็จ (ตรวจสอบการเชื่อมต่อโฟลเดอร์ปลายทาง): {exc}", level="err")
+            messagebox.showerror(
+                "บันทึกไฟล์สแกนไม่สำเร็จ",
+                f"ไม่สามารถเขียนไฟล์ลงโฟลเดอร์ปลายทางได้:\n{self.scan_file}\n\nกรุณาเลือกโฟลเดอร์ปลายทางบนเครื่อง (เช่น C:\\) หรือเชื่อมต่อ Network Share",
+            )
+            return
         self.scanned.append(value)
         self.numbers = list(self.scanned)
         self._redraw_scan_list()
@@ -1478,7 +1490,10 @@ class App(ctk.CTk):
         self.mobile_server.sync_creds(user, pw)
         if user:
             self.cfg["username"] = user
-            config.save(self.cfg)
+            try:
+                config.save(self.cfg)
+            except OSError:
+                pass
             short = user if len(user) <= 13 else user[:12] + "…"
             self.user_btn.configure(text=f"👤 {short} · เปลี่ยน")
             self._log(f"เข้าสู่ระบบแล้ว: {user} (ซิงก์ไปยัง Mobile Server เรียบร้อย)", level="ok")

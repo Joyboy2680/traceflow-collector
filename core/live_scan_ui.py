@@ -128,7 +128,9 @@ class LiveBrowserWorker:
                     serial, field, site_cfg, creds, bring_front, log_cb = payload
                     try:
                         ctx = _ensure_open(site_cfg, creds, log_cb)
-                        rows, history = ctx.search(serial, field)
+                        raw_rows, raw_hist = ctx.search(serial, field)
+                        rows = [fetcher._record(r) for r in raw_rows]
+                        history = [fetcher._history_record(h) for h in raw_hist]
                         if bring_front:
                             try:
                                 ctx.page.bring_to_front()
@@ -297,6 +299,7 @@ class LiveScanPanel(ctk.CTkFrame):
         )
         self.scan_entry.grid(row=0, column=0, sticky="ew", padx=(0, 10))
         self.scan_entry.bind("<Return>", lambda _e: self._trigger_scan())
+        self.scan_entry.bind("<KP_Enter>", lambda _e: self._trigger_scan())
 
         self.field_menu = ctk.CTkOptionMenu(
             top_row,
@@ -607,12 +610,20 @@ class LiveScanPanel(ctk.CTkFrame):
 
         self.current_serial = serial
         self._set_busy(True, f"กำลังค้นหา {serial} และเปิดหน้าเว็บ MES...")
+        self.verdict_badge.configure(
+            text="🔄 กำลังค้นหา...",
+            fg_color=("#fef3c7", "#3a2e12"),
+            text_color=("#b45309", "#fbbf24"),
+        )
+        self.serial_title.configure(text=serial)
         t0 = time.monotonic()
+
+        use_mock = (site_cfg.get("mode") == "mock") and not creds
 
         def work() -> None:
             try:
-                if site_cfg.get("mode") == "mock":
-                    rows, history = fetcher.mock_fetch(serial, field)
+                if use_mock:
+                    rows, _skipped, history = fetcher.fetch(serial, site_cfg, field)
                     is_mock = True
                 else:
                     rows, history = self.worker.scan(

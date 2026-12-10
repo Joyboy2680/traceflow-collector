@@ -118,14 +118,26 @@ def load(path: Path | None = None) -> dict:
     return cfg
 
 
-def save(cfg: dict, path: Path | None = None) -> Path:
-    """บันทึก settings.json แบบปลอดภัย (เขียนไฟล์ชั่วคราวก่อนแทนที่)"""
-    target = Path(path) if path else PATH
+def safe_write_text(target: Path, text: str, encoding: str = "utf-8") -> Path:
+    """เขียนไฟล์อย่างปลอดภัย รองรับทั้งดิสก์เครื่องและ Network Share (UNC/SMB ที่ os.replace อาจติด WinError 1251)"""
     target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        tmp.write_text(text, encoding=encoding)
+        tmp.replace(target)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        target.write_text(text, encoding=encoding)
+    return target
+
+
+def save(cfg: dict, path: Path | None = None) -> Path:
+    """บันทึก settings.json แบบปลอดภัย (รองรับทั้ง Local และ Network Share)"""
+    target = Path(path) if path else PATH
     clean = {k: cfg.get(k, v) for k, v in DEFAULTS.items()}
     clean["tray_sizes"] = normalize_tray_sizes(clean.get("tray_sizes"))
     payload = json.dumps(clean, indent=2, ensure_ascii=False)
-    tmp = target.with_suffix(".json.tmp")
-    tmp.write_text(payload, encoding="utf-8")
-    tmp.replace(target)
-    return target
+    return safe_write_text(target, payload)

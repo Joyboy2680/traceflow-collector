@@ -122,14 +122,22 @@ def save_credentials(username: str, password: str, path: Path | None = None) -> 
         "scheme": scheme,
         "secret": base64.b64encode(protected).decode("ascii"),
     }
+    raw_json = json.dumps(payload, ensure_ascii=False)
     tmp = target.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    if platform.system() != "Windows":
+    try:
+        tmp.write_text(raw_json, encoding="utf-8")
+        if platform.system() != "Windows":
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+        tmp.replace(target)
+    except OSError:
         try:
-            os.chmod(tmp, 0o600)
+            tmp.unlink(missing_ok=True)
         except OSError:
             pass
-    tmp.replace(target)
+        target.write_text(raw_json, encoding="utf-8")
 
 
 def load_credentials(path: Path | None = None) -> tuple[str, str] | None:
