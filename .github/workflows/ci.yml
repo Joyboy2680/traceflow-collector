@@ -50,7 +50,7 @@ jobs:
         run: python -m PyInstaller -y --clean TraceFlowCollector.spec
       - name: Package Windows folder ZIP
         shell: pwsh
-        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.5.0-Windows.zip -Force
+        run: Compress-Archive -Path dist/TraceFlowCollector/* -DestinationPath TraceFlowCollector-v2.5.1-Windows.zip -Force
       - name: Build single-file Portable .exe
         run: >
           python -m PyInstaller -y --clean --onefile --windowed
@@ -64,27 +64,27 @@ jobs:
           --hidden-import h11
           --hidden-import anyio._backends._asyncio
           --exclude-module numpy
-          --name TraceFlowCollector-v2.5.0-Portable
+          --name TraceFlowCollector-v2.5.1-Portable
           app.py
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: TraceFlowCollector-Windows
           path: |
-            TraceFlowCollector-v2.5.0-Windows.zip
-            dist/TraceFlowCollector-v2.5.0-Portable.exe
+            TraceFlowCollector-v2.5.1-Windows.zip
+            dist/TraceFlowCollector-v2.5.1-Portable.exe
           retention-days: 30
-      - name: Publish Windows .exe to GitHub Release v2.5.0
+      - name: Publish Windows .exe to GitHub Release v2.5.1
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
-          $tag = "v2.5.0"
-          $notes = "โปรแกรม TraceFlow Collector v2.5.0 (ฟีเจอร์สแกนสด & เปิดหน้าเว็บ MES ดูอาการทันที + ตัดเมนู Work Order)`n- เพิ่มเมนูใหม่ '⚡ สแกนสด (เปิดเว็บ)': ยิงบาร์โค้ดแล้วเปิดหน้าเว็บ MES บน Chrome พร้อมค้นหาและคลิก History S/N ให้ดูอาการเสียทันที (คงหน้าต่าง Chrome ไว้ใช้ซ้ำได้ไวมาก)`n- เพิ่ม API /api/realtime/open-web รองรับให้แอปมือถือ TraceFlow Mobile v2.5.0 และเว็บมือถือสั่งเปิดหน้าเว็บ MES บนจอคอมได้ทันทีเมื่อสแกน`n- เอาเมนู Work Order (#2) ออกจากหน้าแอปคอมและเว็บมือถือตามที่ขอ"
+          $tag = "v2.5.1"
+          $notes = "โปรแกรม TraceFlow Collector v2.5.1 (สแกนและเลือก Serial ในแท็บ Auto บนเว็บมือถือ + คู่กับ TraceFlow Mobile v2.5.1)`n- เพิ่มกล่องสแกน/พิมพ์ Serial และติ๊กเลือก Serial ที่ต้องการ Cancel/รัน ในแท็บ Auto ของเว็บมือถือได้โดยตรง`n- ครบทุกฟีเจอร์จาก v2.5.0: เมนูสแกนสด (เปิดหน้าเว็บ MES ดูอาการ) + โลโก้ใหม่ + แถบเมนูโฉมใหม่"
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag "dist/TraceFlowCollector-v2.5.0-Portable.exe" "TraceFlowCollector-v2.5.0-Windows.zip" --clobber
+            gh release upload $tag "dist/TraceFlowCollector-v2.5.1-Portable.exe" "TraceFlowCollector-v2.5.1-Windows.zip" --clobber
           } else {
-            gh release create $tag "dist/TraceFlowCollector-v2.5.0-Portable.exe" "TraceFlowCollector-v2.5.0-Windows.zip" --title "TraceFlow Collector $tag (สแกนสด & เปิดหน้าเว็บ MES ดูอาการ)" --notes $notes
+            gh release create $tag "dist/TraceFlowCollector-v2.5.1-Portable.exe" "TraceFlowCollector-v2.5.1-Windows.zip" --title "TraceFlow Collector $tag (สแกนเลือก Serial ในหน้า Auto)" --notes $notes
           }

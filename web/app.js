@@ -1183,8 +1183,102 @@
 
   $("btnRefreshAuto").addEventListener("click", refreshAutoState);
 
+  const autoScanQueue = [];
+  const autoScanSelected = new Set();
+
+  function renderAutoScanChips() {
+    const wrap = $("autoScanChips");
+    const clrBtn = $("btnAutoQueueClear");
+    const startBtn = $("btnAutoStart");
+    if (!wrap) return;
+    wrap.innerHTML = "";
+    if (clrBtn) clrBtn.classList.toggle("hidden", autoScanQueue.length === 0);
+    autoScanQueue.forEach((sn) => {
+      const checked = autoScanSelected.has(sn);
+      const chip = document.createElement("label");
+      chip.style.cssText =
+        "display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:99px;font-size:12px;font-family:monospace;font-weight:700;cursor:pointer;border:1px solid " +
+        (checked ? "#0284c7" : "#cbd5e1") +
+        ";background:" +
+        (checked ? "#e0f2fe" : "#f8fafc") +
+        ";color:" +
+        (checked ? "#0369a1" : "#64748b") +
+        ";";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = checked;
+      cb.addEventListener("change", () => {
+        if (cb.checked) autoScanSelected.add(sn);
+        else autoScanSelected.delete(sn);
+        renderAutoScanChips();
+      });
+      const txt = document.createElement("span");
+      txt.textContent = sn;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.textContent = "×";
+      del.style.cssText = "border:none;background:transparent;color:#dc2626;font-weight:700;cursor:pointer;padding:0 2px;font-size:14px;";
+      del.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        const idx = autoScanQueue.indexOf(sn);
+        if (idx >= 0) autoScanQueue.splice(idx, 1);
+        autoScanSelected.delete(sn);
+        renderAutoScanChips();
+      });
+      chip.append(cb, txt, del);
+      wrap.appendChild(chip);
+    });
+    const selCount = autoScanQueue.filter((s) => autoScanSelected.has(s)).length;
+    if (startBtn) {
+      startBtn.textContent = autoScanQueue.length ? `▶ เริ่มทำงาน (${selCount} ตัว)` : "▶ เริ่มทำงาน";
+    }
+  }
+
+  function addAutoScanValue(raw) {
+    const items = String(raw || "")
+      .split(/[\r\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!items.length) return;
+    let added = 0;
+    items.forEach((sn) => {
+      if (!autoScanQueue.includes(sn)) {
+        autoScanQueue.push(sn);
+        autoScanSelected.add(sn);
+        added++;
+      }
+    });
+    if ($("autoScanInput")) $("autoScanInput").value = "";
+    renderAutoScanChips();
+    toast(added > 0 ? `เพิ่ม ${added} Serial เข้าคิว Auto แล้ว` : "Serial ซ้ำกับในคิวแล้ว", added > 0 ? "ok" : "err");
+  }
+
+  if ($("btnAutoScanAdd")) {
+    $("btnAutoScanAdd").addEventListener("click", () => addAutoScanValue($("autoScanInput")?.value));
+  }
+  if ($("autoScanInput")) {
+    $("autoScanInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        addAutoScanValue($("autoScanInput").value);
+      }
+    });
+  }
+  if ($("btnAutoQueueClear")) {
+    $("btnAutoQueueClear").addEventListener("click", () => {
+      autoScanQueue.length = 0;
+      autoScanSelected.clear();
+      renderAutoScanChips();
+    });
+  }
+
   $("btnAutoStart").addEventListener("click", async () => {
     try {
+      const chosenSerials = autoScanQueue.filter((s) => autoScanSelected.has(s));
+      if (autoScanQueue.length > 0 && chosenSerials.length === 0) {
+        toast("กรุณาติ๊กเลือกอย่างน้อย 1 Serial หรือกดล้างคิว", "err");
+        return;
+      }
       let endpoint = "";
       let body = {};
       if (autoState.mode === "trace") {
@@ -1213,6 +1307,9 @@
       } else {
         endpoint = "/api/auto/analysis";
         body = {};
+      }
+      if (chosenSerials.length > 0) {
+        body.serials = chosenSerials;
       }
       const res = await api(endpoint, {
         method: "POST",

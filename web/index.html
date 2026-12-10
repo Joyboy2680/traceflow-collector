@@ -322,6 +322,24 @@
       <section id="tab-auto" class="tab-panel" aria-label="Auto SIIX 4 โหมด">
         <div class="card">
           <div class="card-head">
+            <h2 class="card-title">📷 สแกน / เลือก Serial สำหรับ Auto</h2>
+            <button id="btnAutoQueueClear" class="btn btn-outline-danger btn-sm hidden" type="button">ล้างคิว</button>
+          </div>
+          <div class="field-group">
+            <div class="scan-row">
+              <input id="autoScanInput" class="input mono" type="text" autocomplete="off"
+                placeholder="ยิงบาร์โค้ดหรือพิมพ์ Serial เข้าคิว Auto..." />
+              <button id="btnAutoScanAdd" class="btn btn-primary" type="button">เพิ่ม</button>
+            </div>
+          </div>
+          <div id="autoScanChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>
+          <div id="autoScanHint" class="card-sub" style="margin-top:6px;">
+            สแกนหรือพิมพ์เลขด้านบนแล้วติ๊กเลือกก่อนกดเริ่มทำงาน (ถ้าว่างจะใช้เลขจากแท็บสแกนอัตโนมัติ)
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
             <h2 class="card-title">Auto SIIX (4 โหมดอัตโนมัติ)</h2>
             <span id="autoBatchTag" class="card-sub">0 Serial จากแท็บสแกน</span>
           </div>
